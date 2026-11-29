@@ -1,0 +1,171 @@
+// @vitest-environment jsdom
+
+import type { ComponentType } from "react";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { getGameManager } from "@/logic/GameManager";
+import {
+    makeBuildingSnapshot,
+    makeResourceSnapshot
+} from "@/test/fixtures/economySnapshot";
+import { resetGameStore } from "@/test/helpers/resetGameStore";
+import { seedEconomy } from "@/test/helpers/seedEconomy";
+
+type BuildingCardComponent = ComponentType<{ buildingId: string }>;
+
+async function loadBuildingCard(): Promise<BuildingCardComponent> {
+    const module = await vi.importActual<{
+        BuildingCard: BuildingCardComponent;
+    }>("./BuildingCard");
+    return module.BuildingCard;
+}
+
+const BUILDING_ID = "Sawmill";
+
+function seedBuilding(
+    overrides: Record<string, unknown> = {},
+    woodCount = "100"
+): void {
+    seedEconomy({
+        buildings: {
+            [BUILDING_ID]: makeBuildingSnapshot(BUILDING_ID, {
+                name: "Лесопилка",
+                owned: "3",
+                level: "1",
+                power: "50",
+                priority: "2",
+                efficiency: "0.75",
+                decayLevel: "12",
+                hp: "80",
+                maxHp: "100",
+                produces: { Wood: "2.00" },
+                consumes: { Tree: "1.00" },
+                ...overrides
+            })
+        },
+        resources: {
+            Wood: makeResourceSnapshot({
+                id: "Wood",
+                name: "Древесина",
+                count: woodCount,
+                storage: "1000"
+            })
+        }
+    });
+}
+
+describe("BuildingCard", () => {
+    beforeEach(() => {
+        resetGameStore();
+    });
+
+    it("показывает состояние здания и предпросмотр производства", async () => {
+        const BuildingCard = await loadBuildingCard();
+        seedBuilding();
+
+        render(<BuildingCard buildingId={BUILDING_ID} />);
+
+        expect(screen.getByText("Лесопилка")).toBeInTheDocument();
+        expect(screen.getByText(/В наличии:\s*3/)).toBeInTheDocument();
+        expect(screen.getByText(/Уровень:\s*1/)).toBeInTheDocument();
+        expect(screen.getByText(/Эффективность:\s*0\.75/)).toBeInTheDocument();
+        expect(screen.getByText(/Износ:\s*12/)).toBeInTheDocument();
+        expect(screen.getByText(/HP:\s*80\s*\/\s*100/)).toBeInTheDocument();
+        expect(screen.getByText(/Производит:.*Wood.*2\.00/)).toBeInTheDocument();
+        expect(screen.getByText(/Потребляет:.*Tree.*1\.00/)).toBeInTheDocument();
+    });
+
+    it("меняет мощность командой building:power", async () => {
+        const BuildingCard = await loadBuildingCard();
+        seedBuilding();
+        const send = vi.spyOn(getGameManager(), "send");
+
+        render(<BuildingCard buildingId={BUILDING_ID} />);
+
+        fireEvent.change(screen.getByLabelText("Мощность"), {
+            target: { value: "40" }
+        });
+
+        expect(send).toHaveBeenCalledWith("building:power", {
+            buildingId: BUILDING_ID,
+            power: 40
+        });
+    });
+
+    it("меняет приоритет командой building:priority", async () => {
+        const BuildingCard = await loadBuildingCard();
+        seedBuilding();
+        const send = vi.spyOn(getGameManager(), "send");
+
+        render(<BuildingCard buildingId={BUILDING_ID} />);
+
+        fireEvent.change(screen.getByLabelText("Приоритет"), {
+            target: { value: "7" }
+        });
+
+        expect(send).toHaveBeenCalledWith("building:priority", {
+            buildingId: BUILDING_ID,
+            priority: 7
+        });
+    });
+
+    it("переключает поддержание командой building:maintenance", async () => {
+        const BuildingCard = await loadBuildingCard();
+        seedBuilding();
+        const send = vi.spyOn(getGameManager(), "send");
+
+        render(<BuildingCard buildingId={BUILDING_ID} />);
+
+        fireEvent.click(screen.getByLabelText("Поддержание"));
+
+        expect(send).toHaveBeenCalledWith("building:maintenance", {
+            buildingId: BUILDING_ID,
+            enabled: false
+        });
+    });
+
+    it("строит указанное количество командой building:build", async () => {
+        const BuildingCard = await loadBuildingCard();
+        seedBuilding({ cost: { Wood: "5" } });
+        const send = vi.spyOn(getGameManager(), "send");
+
+        render(<BuildingCard buildingId={BUILDING_ID} />);
+
+        fireEvent.change(screen.getByLabelText("Количество"), {
+            target: { value: "3" }
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Построить" }));
+
+        expect(send).toHaveBeenCalledWith("building:build", {
+            buildingId: BUILDING_ID,
+            count: 3
+        });
+    });
+
+    it("сносит указанное количество командой building:destroy", async () => {
+        const BuildingCard = await loadBuildingCard();
+        seedBuilding();
+        const send = vi.spyOn(getGameManager(), "send");
+
+        render(<BuildingCard buildingId={BUILDING_ID} />);
+
+        fireEvent.change(screen.getByLabelText("Количество"), {
+            target: { value: "2" }
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Снести" }));
+
+        expect(send).toHaveBeenCalledWith("building:destroy", {
+            buildingId: BUILDING_ID,
+            count: 2
+        });
+    });
+
+    it("делает постройку неактивной при нехватке материалов и показывает подсказку", async () => {
+        const BuildingCard = await loadBuildingCard();
+        seedBuilding({ cost: { Wood: "100" } }, "10");
+
+        render(<BuildingCard buildingId={BUILDING_ID} />);
+
+        expect(screen.getByRole("button", { name: "Построить" })).toBeDisabled();
+        expect(screen.getByTitle(/Материал: Wood 100 \/ 10/)).toBeInTheDocument();
+    });
+});

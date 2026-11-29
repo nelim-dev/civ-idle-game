@@ -147,7 +147,7 @@ flowchart LR
 | Unit | Формулы, границы, сериализация, EventBus | Node | Vitest | ✅ |
 | Integration | Системы + EventBus + bridge + store + save | Node / jsdom | Vitest | ✅ |
 | Content | Схема и ссылки `src/data/*.json` | Node | Vitest | ✅ |
-| Component | Рендер, клики, состояния UI | jsdom | Vitest + RTL | ⛔ позже |
+| Component | Рендер, клики, состояния UI | jsdom | Vitest + RTL | 🟡 стек установлен, тесты — этап 4 |
 | E2E | Реальный браузер, статический билд, SDK-моки | Chromium | Playwright | ⛔ позже |
 | Manual | Яндекс.Игры: sandbox, реклама, cloud saves | Yandex sandbox | Чек-лист | ⛔ позже |
 
@@ -168,14 +168,86 @@ flowchart LR
 - **`src/test/`** — инфраструктура тестов (setup, fixtures, helpers, mocks),
   а не доменный слой и не место для самих тестов.
 
+### 5.1. Component-тесты UI
+
+Стратегия компонентных тестов этапа 4. Она не заменяет unit- и
+integration-тесты, а проверяет поведение панелей.
+
+**Стек:**
+
+- `@testing-library/react@16.3.3` — рендер, запросы, `fireEvent`, автоочистка;
+- `@testing-library/dom@10.4.2` — ядро запросов и peer-зависимость RTL;
+- `@testing-library/jest-dom@6.9.1` — DOM-матчеры; версия 8 не используется,
+  потому что требует `vitest >=5 <6`;
+- `jsdom` уже установлен; `@testing-library/user-event` и
+  `@vitejs/plugin-react` пока не добавляются.
+
+**Организация:**
+
+- файлы `src/components/**/*.test.tsx` лежат рядом с компонентом;
+- jsdom включается docblock-ом `// @vitest-environment jsdom` в каждом файле,
+  глобальное окружение остаётся `node`;
+- [`src/test/setup.ts`](../src/test/setup.ts) регистрирует матчеры вручную
+  через `expect.extend(matchers)`: точка входа `/vitest` не сработала в этой
+  конфигурации Vitest 4;
+- [`src/test/matchers.d.ts`](../src/test/matchers.d.ts) расширяет типы
+  `Assertion` матчерами `jest-dom`;
+- ещё не реализованные компоненты тест загружает через
+  `vi.importActual("./Component")`: путь не проверяется TypeScript, поэтому
+  красная стадия компилируется, а падение происходит во время выполнения;
+- фикстуры снимка — в `src/test/fixtures/`, сброс store — в
+  `src/test/helpers/`.
+
+**Данные и команды:**
+
+- панели читают store селекторами, как требует
+  [`docs/architecture.md`](architecture.md) §6.4;
+- тест наполняет store фикстурой через `useGameStore.setState`. Это тестовый
+  шов: в продакшене `setState` по-прежнему вызывается только в bridge;
+- клики проверяются через шпион публичного фасада:
+  `expect(sendSpy).toHaveBeenCalledWith("building:build", { buildingId, count })`;
+  эффекты команд проверяются unit-тестами логики, а не компонентным тестом;
+- компонент не импортирует внутренние классы `src/logic/**`.
+
+**Запросы и доступность:**
+
+- запросы по ролям и тексту (`getByRole`, `getByText`, `getByLabelText`);
+- `data-testid` допускается только для нестандартных индикаторов (HP,
+  прогресс, шкала покрытия), где нет подходящей семантики;
+- неактивное действие выражается `aria-disabled`, подсказка доступна и у
+  неактивной кнопки;
+- текст подсказки о материалах — «Материал: нужно / есть».
+
+**Что не тестируется:**
+
+- CSS, Tailwind-классы, layout, анимации и скриншоты: jsdom не считает вёрстку;
+- реальные таймеры и запуск `GameLoop` — компонентный тест не управляет циклом;
+- внутренние поля логики и `Decimal` — UI работает только со строками снимка.
+
+**Детерминизм и контент:**
+
+- числа берутся из фикстуры снимка, а не из `src/data/*.json`;
+- store сбрасывается между тестами;
+- новый тест панели проходит общий TDD-цикл: тест → красная стадия →
+  заморозка → реализация.
+
 ## 6. Текущее состояние
 
-Снимок на 2026-11-26:
+Снимок на 2026-11-29:
 
 - раннер — Vitest 4.1.12, окружение по умолчанию `node`;
-- jsdom включается docblock-ом `// @vitest-environment jsdom` только для
-  `GameManager` и `GameLoop`;
-- 24 тестовых файла, 237 passed, 61 failed — красная стадия этапа 3;
+- jsdom включается docblock-ом `// @vitest-environment jsdom` для
+  `GameManager`, `GameLoop` и компонентных тестов;
+- 298 тестов зелёные (этапы 1–3 закрыты);
+- красная стадия этапа 4: `EconomySystem.commands.test.ts` — 9 тестов
+  падают из-за отсутствия подписчиков команд в `EconomySystem`;
+- компонентные тесты этапа 4 написаны и заморожены: 7 файлов, 24 теста,
+  22 failed и 2 passed. Падения: `storage = 0` показывает `∞`, `Money`
+  не скрыт, компоненты `TopBar`, `BuildingCard`, `ConstructionQueue`,
+  `BuildingsTab`, `PopulationTab` ещё не существуют. 2 passed — существующее
+  поведение группировки ресурсов и tooltip баланса;
+- для UI установлены `@testing-library/react`, `@testing-library/dom`,
+  `@testing-library/jest-dom`; стратегия — §5.1;
 - покрытие — `npm run test:coverage`; приоритетные зоны — `src/logic` и
   `src/integration`.
 
@@ -212,11 +284,12 @@ flowchart LR
 ## 7. Организация
 
 - Тесты лежат рядом с кодом: `src/logic/**/*.test.ts`,
-  `src/integration/**/*.test.ts`, позже `src/components/**/*.test.tsx`.
+  `src/integration/**/*.test.ts`, `src/components/**/*.test.tsx`.
 - Контент-тест лежит рядом с данными: `src/data/content.test.ts`.
 - Общая инфраструктура — `src/test/`: `setup.ts`, `fixtures/`, `helpers/`,
   позже `mocks/`.
-- `setup.ts` очищает `localStorage` и сбрасывает глобальные синглтоны
+- `setup.ts` подключает `@testing-library/jest-dom/vitest`, очищает
+  `localStorage` и сбрасывает глобальные синглтоны
   `globalThis.__gameLoop`/`__gameManager`.
 - Coverage включает `src/logic/**` и `src/integration/**`; легаси-модули
   исключены до своей реализации.

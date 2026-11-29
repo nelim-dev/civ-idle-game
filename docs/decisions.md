@@ -1,5 +1,101 @@
 # Журнал решений
 
+## 2026-11-29. Команды UI: события EventBus и владелец-подписчик
+
+**Контекст:** панели этапа 4 должны строить, сносить, настраивать здания,
+управлять очередью и политикой питания. Публичные методы у менеджеров уже
+есть (`build`, `destroyBuilding`, `setPower`, `setPriority`,
+`setMaintenanceEnabled`, `cancelBuild`, `setConstructionPriority`,
+`setFoodPolicy`), но [`GameManager.send()`](../src/logic/GameManager.ts:41)
+только эмитит событие, а `EconomySystem` подписан лишь на `tick`. Кнопка без
+реального подписчика нарушает инвариант [`AGENTS.md`](../AGENTS.md).
+
+**Решение:**
+
+- команды — события EventBus, подписчиком владеет `EconomySystem`; он
+  делегирует вызов своему менеджеру, как уже делает для `tick`;
+- схема событий и payload:
+  - `building:build` — `{ buildingId, count }`;
+  - `building:destroy` — `{ buildingId, count }`;
+  - `building:power` — `{ buildingId, power }`;
+  - `building:priority` — `{ buildingId, priority }`;
+  - `building:maintenance` — `{ buildingId, enabled }`;
+  - `construction:cancel` — `{ buildingId }`;
+  - `construction:priority` — `{ buildingId, priority }`;
+  - `population:foodPolicy` — `{ policy }`;
+- `population:foodPolicy` не содержит `populationId`: в текущей модели
+  `PopulationSystem.setFoodPolicy` применяет политику ко всем типам населения;
+- `count`, `power`, `priority` приходят числами из UI и переводятся в `Decimal`
+  внутри логики;
+- снимок зданий дополняется `maintenanceEnabled`, чтобы переключатель
+  поддержания читался из store, а не из сейва;
+- тесты команд пишутся до реализации и проверяют публичный контракт через
+  `EventBus` и снимок, а не приватные поля.
+
+**Причина:** `EconomySystem` уже владеет порядком фаз и подписками на события
+системы. Подписка в `BuildingManager` или `PopulationSystem` сделала бы
+менеджеры зависимыми от EventBus и размазала бы обработку команд по слоям.
+UI при этом остаётся на фасаде `GameManager.send()`.
+
+**Следствия:** тесты `EconomySystem.commands.test.ts` зафиксированы в красной
+стадии (9 тестов) и заморожены. Реализация обработчиков — следующий шаг после
+разрешения; до неё `npm run test` красный по этим девяти тестам.
+
+## 2026-11-29. UI-тесты: React Testing Library, фикстуры store и границы слоёв
+
+**Контекст:** начинается этап 4 (UI MVP). По [`AGENTS.md`](../AGENTS.md) новое
+поведение панелей сначала фиксируется тестами, но в проекте не было
+инструмента для компонентных тестов. Нужно было выбрать стек, не нарушив
+границы слоёв, и отдельно проверить безопасность новых зависимостей.
+
+**Решение:**
+
+- добавить три `devDependencies` с точными версиями:
+  `@testing-library/react@16.3.3`, `@testing-library/dom@10.4.2`,
+  `@testing-library/jest-dom@6.9.1`;
+- `@testing-library/jest-dom` версии 8 не используется: она требует
+  `vitest >=5 <6`, а проект работает на Vitest 4.1.12;
+- `@testing-library/user-event` и `@vitejs/plugin-react` пока не добавляются:
+  для кнопок, `select` и числового ввода достаточно `fireEvent`, а JSX
+  собирается через esbuild с `jsx: react-jsx` из [`tsconfig.json`](../tsconfig.json);
+- компонентные тесты лежат рядом с компонентами:
+  `src/components/**/*.test.tsx`; jsdom включается docblock-ом
+  `// @vitest-environment jsdom`, глобальное окружение остаётся `node`;
+- панели читают данные селекторами Zustand, как требует
+  [`docs/architecture.md`](architecture.md) §6.4; тест наполняет store
+  фикстурой через `useGameStore.setState`. Это тестовый шов: в продакшене
+  `setState` по-прежнему вызывается только в bridge;
+- команды проверяются через шпион публичного фасада:
+  `expect(sendSpy).toHaveBeenCalledWith("building:build", { buildingId, count })`.
+  Эффекты команд проверяются unit-тестами логики, а не компонентным тестом;
+- запросы — по ролям и тексту; `data-testid` допускается только для
+  нестандартных индикаторов (HP, прогресс, шкала покрытия);
+- CSS, Tailwind-классы, анимации и скриншоты не тестируются: jsdom не считает
+  layout, а тест должен проверять поведение и доступность, а не вёрстку;
+- ожидания инвариантны к контенту: числа берутся из фикстуры снимка, а не из
+  `src/data/*.json`.
+
+**Безопасность:** версии проверены по реестру npm (лицензия MIT, provenance,
+отсутствие install-скриптов). `npm audit` после установки не показал новых
+записей, связанных с `@testing-library/*`; четыре существующие записи относятся
+к `next`, вложенному `postcss`, `sharp` и `baseline-browser-mapping` и
+вынесены в [`docs/security-audit.md`](security-audit.md).
+
+**Причина:** RTL даёт корректный `act` для React 19, доступные запросы и
+автоочистку при минимальном числе пакетов. Полный набор с `user-event` и
+`plugin-react` сейчас избыточен, а самописный `createRoot`-хелпер дороже в
+поддержке и хуже проверяет доступность.
+
+**Следствия:** `src/test/setup.ts` регистрирует матчеры вручную через
+`expect.extend`, `src/test/matchers.d.ts` расширяет типы `Assertion`: точка
+входа `/vitest` в этой конфигурации Vitest 4 не сработала. Ещё не реализованные
+компоненты тесты загружают через `vi.importActual("./Component")`, поэтому
+красная стадия компилируется, а падение происходит во время выполнения.
+Стратегия UI-тестов закреплена в [`docs/testing.md`](testing.md) и
+[`plans/testing-strategy.md`](../plans/testing-strategy.md). Тесты панелей
+пишутся до реализации по общему TDD-циклу. Аудит зависимостей ведётся в
+[`docs/security-audit.md`](security-audit.md).
+
 ## 2026-11-27. Тесты населения: проверяй входы и полный порядок фаз
 
 **Контекст:** при написании красных тестов этапа 3 в трёх местах ожидание
