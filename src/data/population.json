@@ -35,6 +35,22 @@
       "civilWarLoss": "0.3",
       "civilWarCooldown": "50"
     },
+    "consumptionPolicy": {
+      "economy": {
+        "consumptionFactor": "0.5",
+        "satisfactionModifier": "0",
+        "growthThreshold": "0.5",
+        "declineRate": "0.005"
+      },
+      "normal": {
+        "consumptionFactor": "1",
+        "satisfactionModifier": "0"
+      },
+      "abundant": {
+        "consumptionFactor": "1.5",
+        "satisfactionModifier": "0.1"
+      }
+    },
     "open": true,
     "era": "1"
   }

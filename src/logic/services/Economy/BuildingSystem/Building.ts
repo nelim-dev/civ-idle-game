@@ -9,6 +9,8 @@ export interface BuildingData {
     category: string,
     era?: string,
     extraction?: boolean,
+    /** Уникальное здание: не более 1 экземпляра (docs/game-design_v1.md §6.10). */
+    unique?: boolean,
     produces: Record<string, string>,
     consumes: Record<string, string>,
     workersRequired: string,
@@ -34,6 +36,7 @@ export interface Building {
     category: string,
     era: Decimal,
     extraction: boolean,
+    unique: boolean,
     produces: Record<string, Decimal>,
     consumes: Record<string, Decimal>,
     workersRequired: Decimal,
@@ -63,6 +66,7 @@ export class Building implements Building, Saveable {
     category: string;
     era: Decimal;
     extraction: boolean;
+    unique: boolean;
     produces: Record<string, Decimal>;
     consumes: Record<string, Decimal>;
     workersRequired: Decimal;
@@ -91,6 +95,7 @@ export class Building implements Building, Saveable {
         this.category = data.category;
         this.era = new Decimal(data.era ?? "1");
         this.extraction = data.extraction ?? false;
+        this.unique = data.unique ?? false;
         this.produces = Object.fromEntries(Object.entries(data.produces).map(([key, value]) => ([key, new Decimal(value)])));
         this.consumes = Object.fromEntries(Object.entries(data.consumes).map(([key, value]) => ([key, new Decimal(value)])));
         this.workersRequired = new Decimal(data.workersRequired);
@@ -133,6 +138,10 @@ export class Building implements Building, Saveable {
 
     public getCategory(): string {
         return this.category;
+    }
+
+    public getUnique(): boolean {
+        return this.unique;
     }
 
     public getProduces(): Record<string, Decimal> {
@@ -474,6 +483,8 @@ export class Building implements Building, Saveable {
             cost: Object.fromEntries(Object.entries(this.cost).map(([key, value]) => ([key, value.toFixed(0)]))),
             priority: this.priority.toFixed(0),
             efficiency: this.efficiency.toFixed(2),
+            // Производная величина для UI: мощность с учётом эффективности.
+            effectivePower: this.power.times(this.efficiency).toFixed(2),
             power: this.power.toFixed(0),
             level: this.level.toFixed(0),
             maxLevel: this.maxLevel.toFixed(0),

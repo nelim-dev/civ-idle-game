@@ -14,6 +14,10 @@ gameSpeed: 1,
 economy: {
     resources: {},
     balanceHistory: {},
-    balanceHistoryLength: 0
+    balanceHistoryLength: 0,
+    buildings: {},
+    constructionProjects: [],
+    population: {},
+    warnings: []
 }
 }))

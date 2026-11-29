@@ -129,6 +129,14 @@ function centralBase(overrides: Partial<BuildingData> = {}): BuildingData {
     });
 }
 
+/** Уникальное здание до появления поля `unique` в типе контента. */
+function uniqueCentralBase(overrides: Partial<BuildingData> = {}): BuildingData {
+    return {
+        ...centralBase(overrides),
+        unique: true
+    } as unknown as BuildingData;
+}
+
 describe("EconomySystem: здания", () => {
     it("снимок содержит здания и пустую очередь строительства", () => {
         const { system } = createSystem([centralBase()]);
@@ -174,5 +182,31 @@ describe("EconomySystem: здания", () => {
         eventBus.emit("tick");
 
         expect(Number(snapshot(system).resources.Food.count)).toBeCloseTo(5, 6);
+    });
+
+    it("не ставит в очередь второе уникальное здание", () => {
+        const { system, eventBus } = createSystem([uniqueCentralBase()]);
+
+        eventBus.emit("building:build", {
+            buildingId: "CentralBase",
+            count: 1
+        });
+
+        expect(snapshot(system).constructionProjects).toEqual([]);
+    });
+
+    it("завершает проект с нулевой стоимостью", () => {
+        const free = makeBuildingData({
+            id: "Free",
+            cost: {},
+            owned: "0"
+        });
+        const { system, eventBus } = createSystem([free]);
+
+        eventBus.emit("building:build", { buildingId: "Free", count: 1 });
+        eventBus.emit("tick");
+
+        expect(snapshot(system).buildings.Free.owned).toBe("1");
+        expect(snapshot(system).constructionProjects).toEqual([]);
     });
 });

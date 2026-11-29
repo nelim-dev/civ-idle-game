@@ -1,3 +1,4 @@
+import Decimal from "break_infinity.js";
 import { EventBus } from "@/logic/EventBus";
 import { Saveable } from "@/logic/services/GameSave/Isaveable";
 import { ResourceManager } from "./ResourceSystem/ResourceManager";
@@ -6,10 +7,16 @@ import type { BuildingData } from "./BuildingSystem/Building";
 import { PopulationSystem } from "./PopulationSystem/PopulationSystem";
 import type { Population } from "./PopulationSystem/PopulationSystem";
 import type { ResourceData } from "@/shared/types/Resource";
-import type { EconomySnapshot, PopulationWarning } from "@/shared/types/Economy";
+import type {
+    EconomySnapshot,
+    FoodPolicy,
+    PopulationWarning
+} from "@/shared/types/Economy";
 
 export class EconomySystem implements Saveable{
     private tickSubscribeOff: () => void;
+    /** Отписки от команд UI; нужны для чистого жизненного цикла системы. */
+    private commandSubscribeOffs: Array<() => void> = [];
     private resourcesManager: ResourceManager;
     private buildingManager: BuildingManager;
     private populationSystem: PopulationSystem;
@@ -34,6 +41,20 @@ export class EconomySystem implements Saveable{
                     this.buildingManager.getTotalWorkerDemand()
             }
         );
+
+        // Команды UI приходят через фасад GameManager.send() в EventBus.
+        // EconomySystem — единственный подписчик, который делегирует их
+        // своим менеджерам; UI не вызывает логику напрямую.
+        this.commandSubscribeOffs = [
+            eventBus.on("building:build", this.handleBuildingBuild),
+            eventBus.on("building:destroy", this.handleBuildingDestroy),
+            eventBus.on("building:power", this.handleBuildingPower),
+            eventBus.on("building:priority", this.handleBuildingPriority),
+            eventBus.on("building:maintenance", this.handleBuildingMaintenance),
+            eventBus.on("construction:cancel", this.handleConstructionCancel),
+            eventBus.on("construction:priority", this.handleConstructionPriority),
+            eventBus.on("population:foodPolicy", this.handlePopulationFoodPolicy)
+        ];
     }
 
     private handleTick = () => {
@@ -58,6 +79,96 @@ export class EconomySystem implements Saveable{
         this.populationSystem.tick(housingCapacity, workerDemand);
         this.buildingManager.tick(this.populationSystem.getAvailableWorkers());
         this.resourcesManager.tick();
+    }
+
+    // ─── Команды UI ──────────────────────────────────────────────────────────
+
+    private handleBuildingBuild = (payload?: unknown): void => {
+        const data = this.readPayload(payload);
+        const buildingId = this.readString(data.buildingId);
+        const count = this.readNumber(data.count);
+        if (!buildingId || count === null || count <= 0) return;
+        this.buildingManager.build(buildingId, new Decimal(count));
+    };
+
+    private handleBuildingDestroy = (payload?: unknown): void => {
+        const data = this.readPayload(payload);
+        const buildingId = this.readString(data.buildingId);
+        const count = this.readNumber(data.count);
+        if (!buildingId || count === null || count <= 0) return;
+        this.buildingManager.destroyBuilding(buildingId, new Decimal(count));
+    };
+
+    private handleBuildingPower = (payload?: unknown): void => {
+        const data = this.readPayload(payload);
+        const buildingId = this.readString(data.buildingId);
+        const power = this.readNumber(data.power);
+        if (!buildingId || power === null) return;
+        this.buildingManager.setPower(buildingId, new Decimal(power));
+    };
+
+    private handleBuildingPriority = (payload?: unknown): void => {
+        const data = this.readPayload(payload);
+        const buildingId = this.readString(data.buildingId);
+        const priority = this.readNumber(data.priority);
+        if (!buildingId || priority === null) return;
+        this.buildingManager.setPriority(buildingId, new Decimal(priority));
+    };
+
+    private handleBuildingMaintenance = (payload?: unknown): void => {
+        const data = this.readPayload(payload);
+        const buildingId = this.readString(data.buildingId);
+        if (!buildingId || typeof data.enabled !== "boolean") return;
+        this.buildingManager.setMaintenanceEnabled(buildingId, data.enabled);
+    };
+
+    private handleConstructionCancel = (payload?: unknown): void => {
+        const data = this.readPayload(payload);
+        const buildingId = this.readString(data.buildingId);
+        if (!buildingId) return;
+        this.buildingManager.cancelBuild(buildingId);
+    };
+
+    private handleConstructionPriority = (payload?: unknown): void => {
+        const data = this.readPayload(payload);
+        const buildingId = this.readString(data.buildingId);
+        const priority = this.readNumber(data.priority);
+        if (!buildingId || priority === null) return;
+        this.buildingManager.setConstructionPriority(
+            buildingId,
+            new Decimal(priority)
+        );
+    };
+
+    private handlePopulationFoodPolicy = (payload?: unknown): void => {
+        const data = this.readPayload(payload);
+        if (!this.isFoodPolicy(data.policy)) return;
+        this.populationSystem.setFoodPolicy(data.policy);
+    };
+
+    private readPayload(payload: unknown): Record<string, unknown> {
+        return payload !== null && typeof payload === "object"
+            ? (payload as Record<string, unknown>)
+            : {};
+    }
+
+    private readString(value: unknown): string | null {
+        return typeof value === "string" && value.length > 0 ? value : null;
+    }
+
+    private readNumber(value: unknown): number | null {
+        if (typeof value === "number" && Number.isFinite(value)) {
+            return value;
+        }
+        if (typeof value === "string" && value.trim() !== "") {
+            const parsed = Number(value);
+            return Number.isFinite(parsed) ? parsed : null;
+        }
+        return null;
+    }
+
+    private isFoodPolicy(value: unknown): value is FoodPolicy {
+        return value === "economy" || value === "normal" || value === "abundant";
     }
 
     public serialize(): EconomySnapshot {
@@ -107,6 +218,15 @@ export class EconomySystem implements Saveable{
                 population: economyData.population
             });
         }
+    }
+
+    /** Отписки от команд: вызывается при явном уничтожении системы. */
+    public dispose(): void {
+        this.tickSubscribeOff();
+        for (const off of this.commandSubscribeOffs) {
+            off();
+        }
+        this.commandSubscribeOffs = [];
     }
 
     /** Агрегирует предупреждения населения для верхней панели без дублей. */

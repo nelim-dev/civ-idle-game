@@ -35,6 +35,7 @@ function makeBuildingData(overrides: BuildingOverrides): BuildingData {
 }
 
 interface BuildingManagerPopulationContract {
+    tick(availableWorkers?: Decimal): void;
     getTotalHousingCapacity(): Decimal;
     getTotalWorkerDemand(): Decimal;
 }
@@ -71,6 +72,51 @@ describe("BuildingManager: жильё и спрос на рабочих для �
         ]);
 
         expect(manager.getTotalHousingCapacity().toNumber()).toBeCloseTo(22, 6);
+    });
+
+    it("масштабирует жильё мощностью здания", () => {
+        const manager = createManager([
+            makeBuildingData({
+                id: "House",
+                category: "housing",
+                housingCapacity: "10",
+                owned: "2",
+                power: "50"
+            })
+        ]);
+
+        expect(manager.getTotalHousingCapacity().toNumber()).toBeCloseTo(10, 6);
+    });
+
+    it("масштабирует жильё текущей эффективностью", () => {
+        const manager = createManager([
+            makeBuildingData({
+                id: "House",
+                category: "housing",
+                housingCapacity: "10",
+                owned: "1",
+                workersRequired: "10",
+                power: "100"
+            })
+        ]);
+
+        manager.tick(new Decimal(0));
+
+        expect(manager.getTotalHousingCapacity().toNumber()).toBeCloseTo(0, 6);
+    });
+
+    it("не даёт жилья при power = 0", () => {
+        const manager = createManager([
+            makeBuildingData({
+                id: "House",
+                category: "housing",
+                housingCapacity: "10",
+                owned: "1",
+                power: "0"
+            })
+        ]);
+
+        expect(manager.getTotalHousingCapacity().toNumber()).toBeCloseTo(0, 6);
     });
 
     it("не учитывает здания с owned = 0", () => {

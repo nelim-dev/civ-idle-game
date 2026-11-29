@@ -29,6 +29,8 @@ export class BuildingManager implements Saveable {
     private maintenanceEnabled: Record<string, boolean> = {};
     /** Уже применённый бонус складов, чтобы не накапливать его повторно. */
     private appliedStorageBonus: Record<string, Decimal> = {};
+    /** BuildPower, доступный в последней фазе строительства (для прогноза). */
+    private lastBuildPowerAvailable: Decimal = new Decimal(0);
 
     /**
      * Порядок приоритетов дизайна: 1 — самый высокий, далее 2..30, 0 — самый
@@ -47,16 +49,17 @@ export class BuildingManager implements Saveable {
 
     /**
      * Один ход зданий в порядке фаз дизайна (§4.2):
+     * распределение рабочих → пересчёт эффективности → склады →
      * производство и потребление → строительство → износ и ремонт.
-     * Бонусы складов применяются до производства, чтобы конец хода видел
-     * актуальную вместимость.
+     * Склады и жильё — продукты здания, поэтому их бонус считается после
+     * обновления эффективности (§6.2, §6.6).
      *
      * @param availableWorkers Доступные рабочие; до этапа 3 приходят извне.
      */
     public tick(availableWorkers: Decimal = new Decimal(0)): void {
-        this.applyStorageBonuses();
         const workerFills = this.distributeWorkers(availableWorkers);
         this.updateEfficiency(workerFills);
+        this.applyStorageBonuses();
         this.produce();
         this.processConstructionQueue(this.getResourceCount(BUILD_POWER_ID));
         this.processDecayAndRepair();
@@ -68,18 +71,30 @@ export class BuildingManager implements Saveable {
             return false;
         }
 
+        let requestedCount = count;
+        if (building.getUnique()) {
+            const queued = this.constructionProjects.some(
+                (project) => project.buildingId === buildingId
+            );
+            if (building.getOwned().gte(1) || queued) {
+                return false;
+            }
+            // Уникальное здание существует максимум в 1 экземпляре.
+            requestedCount = new Decimal(1);
+        }
+
         const requiredPower = building.getCost()[BUILD_POWER_ID] ?? new Decimal(0);
         const existing = this.constructionProjects.find(
             (project) => project.buildingId === buildingId
         );
         if (existing) {
-            existing.count = existing.count.plus(count);
+            existing.count = existing.count.plus(requestedCount);
             return true;
         }
 
         this.constructionProjects.push({
             buildingId,
-            count,
+            count: requestedCount,
             progress: new Decimal(0),
             requiredPower,
             priority: 0
@@ -196,6 +211,18 @@ export class BuildingManager implements Saveable {
         );
     }
 
+    /**
+     * Полная эффективность продукта здания:
+     * (power / 100) × efficiency × levelProductionFactor.
+     */
+    private getEffectiveRate(building: Building): Decimal {
+        return building
+            .getPower()
+            .div(100)
+            .times(building.getEfficiency())
+            .times(this.getLevelProductionFactor(building));
+    }
+
     private getLevelCostFactor(building: Building): Decimal {
         return new Decimal(1).plus(
             COST_GROWTH_PER_LEVEL.times(building.getLevel().minus(1))
@@ -205,8 +232,9 @@ export class BuildingManager implements Saveable {
     // ─── Население: жильё и рабочие ──────────────────────────────────────────
 
     /**
-     * Σ housingCapacity × owned × levelProductionFactor.
-     * Жильё — «продукт» здания, поэтому масштабируется уровнем (§6.6).
+     * Σ housingCapacity × owned × effectiveRate.
+     * Жильё — «продукт» здания, поэтому масштабируется мощностью, текущей
+     * эффективностью и уровнем (§6.6, §18.20).
      */
     public getTotalHousingCapacity(): Decimal {
         let total = new Decimal(0);
@@ -219,7 +247,7 @@ export class BuildingManager implements Saveable {
                 building
                     .getHousingCapacity()
                     .times(owned)
-                    .times(this.getLevelProductionFactor(building))
+                    .times(this.getEffectiveRate(building))
             );
         }
 
@@ -348,7 +376,8 @@ export class BuildingManager implements Saveable {
             const owned = building.getOwned();
             if (owned.lte(0)) continue;
 
-            const factor = owned.times(this.getLevelProductionFactor(building));
+            // Склады — продукт здания: owned × power × efficiency × уровень.
+            const factor = owned.times(this.getEffectiveRate(building));
             for (const [resourceId, value] of Object.entries(building.getStorageBonus())) {
                 result[resourceId] = (result[resourceId] ?? new Decimal(0))
                     .plus(value.times(factor));
@@ -361,6 +390,19 @@ export class BuildingManager implements Saveable {
     // ─── Строительство ───────────────────────────────────────────────────────
 
     private processConstructionQueue(buildPower: Decimal): void {
+        this.lastBuildPowerAvailable = Decimal.max(buildPower, new Decimal(0));
+        if (this.constructionProjects.length === 0) return;
+
+        // Проекты без требуемой BuildPower завершаются сразу, не дожидаясь
+        // распределения потока: иначе totalWork = 0 и проект зависает.
+        for (const project of this.constructionProjects) {
+            if (project.requiredPower.lte(0)) {
+                this.advanceProject(project, new Decimal(0));
+            }
+        }
+        this.constructionProjects = this.constructionProjects.filter(
+            (project) => project.count.gt(0)
+        );
         if (this.constructionProjects.length === 0) return;
 
         let availablePower = Decimal.max(buildPower, new Decimal(0));
@@ -569,12 +611,75 @@ export class BuildingManager implements Saveable {
         return this.resourceManager.getResourceCount(resourceId) ?? new Decimal(0);
     }
 
+    /**
+     * Доступность постройки считает логика (docs/game-design_v1.md §18.22).
+     * `BuildPower` — поток, а не складской запас: он не блокирует постройку,
+     * а передаётся в снимок отдельным полем `requiredBuildPower`.
+     */
+    private getBuildAvailability(
+        buildingId: string,
+        count: Decimal
+    ): {
+        canBuild: boolean;
+        missingMaterials: Record<string, Decimal>;
+        requiredBuildPower: Decimal;
+    } {
+        const building = this.buildings[buildingId];
+        if (!building) {
+            return {
+                canBuild: false,
+                missingMaterials: {},
+                requiredBuildPower: new Decimal(0)
+            };
+        }
+
+        const requiredBuildPower =
+            building.getCost()[BUILD_POWER_ID] ?? new Decimal(0);
+        const missingMaterials: Record<string, Decimal> = {};
+        let hasMaterials = true;
+
+        for (const [resourceId, amount] of Object.entries(building.getCost())) {
+            if (resourceId === BUILD_POWER_ID) continue;
+            const required = amount.times(count);
+            if (required.lte(0)) continue;
+
+            const available = this.getResourceCount(resourceId);
+            if (available.lt(required)) {
+                missingMaterials[resourceId] = required.minus(available);
+                hasMaterials = false;
+            }
+        }
+
+        let uniqueAvailable = true;
+        if (building.getUnique()) {
+            const queued = this.constructionProjects.some(
+                (project) => project.buildingId === buildingId
+            );
+            uniqueAvailable = building.getOwned().lt(1) && !queued;
+        }
+
+        return {
+            canBuild:
+                building.getOpen() &&
+                count.gt(0) &&
+                hasMaterials &&
+                uniqueAvailable,
+            missingMaterials,
+            requiredBuildPower
+        };
+    }
+
     // ─── Сериализация ────────────────────────────────────────────────────────
 
     public serializeForStore(){
         return {
             "buildingsManager":{
-                "buildings": Object.fromEntries(Object.entries(this.buildings).map(([key,value])=>[key, value.serializeForStore()])),
+                "buildings": Object.fromEntries(Object.entries(this.buildings).map(([key,value])=>[key, {
+                    ...value.serializeForStore(),
+                    // Флаг поддержания хранится в менеджере, а не в Building.
+                    maintenanceEnabled: this.isMaintenanceEnabled(key),
+                    ...this.serializeBuildAvailability(key)
+                }])),
                 "constructionProjects": this.constructionProjects.map( element => {
                     return {
                         "buildingId": element.buildingId,
@@ -582,10 +687,41 @@ export class BuildingManager implements Saveable {
                         "progress": element.progress.toString(),
                         "requiredPower": element.requiredPower.toString(),
                         "priority": element.priority.toString(),
+                        // Прогноз в логике: сколько ходов останется при текущем
+                        // доступном BuildPower. UI только отображает строку.
+                        "expectedTurns": this.getExpectedTurns(element)
                     }
                 })
             }
         }
+    }
+
+    private serializeBuildAvailability(
+        buildingId: string
+    ): Record<string, unknown> {
+        const availability = this.getBuildAvailability(
+            buildingId,
+            new Decimal(1)
+        );
+        return {
+            canBuild: availability.canBuild,
+            missingMaterials: Object.fromEntries(
+                Object.entries(availability.missingMaterials).map(
+                    ([resourceId, amount]) => [resourceId, amount.toString()]
+                )
+            ),
+            requiredBuildPower: availability.requiredBuildPower.toString()
+        };
+    }
+
+    private getExpectedTurns(project: ConstructionProject): string {
+        const remaining = this.remainingWork(project);
+        if (remaining.lte(0) || this.lastBuildPowerAvailable.lte(0)) {
+            return "0";
+        }
+        return String(
+            Math.ceil(remaining.div(this.lastBuildPowerAvailable).toNumber())
+        );
     }
 
     public serializeForSave(): Record<string, any> {

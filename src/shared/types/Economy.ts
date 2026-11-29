@@ -8,9 +8,16 @@ export interface BalanceHistoryEntry {
     count: string;
     income: string;
     expense: string;
+    /** Подготовленный логикой баланс за ход: income − expense со знаком. */
+    balance?: string;
+    /** Подготовленный логикой прогноз: на сколько ходов хватит запаса. */
+    forecast?: string;
 }
 
-/** Политика питания влияет только на расход еды (docs/game-design_v1.md §8.2). */
+/**
+ * Политика питания масштабирует все материальные ресурсы группы населения
+ * (docs/game-design_v1.md §8.2).
+ */
 export type FoodPolicy = "economy" | "normal" | "abundant";
 
 /** Причина поражения; null — игра продолжается. */
@@ -32,6 +39,8 @@ export interface PopulationSnapshot {
     id: string;
     name: string;
     icon: string;
+    /** Описание типа населения из контента; необязательно для старых снимков. */
+    description?: string;
     count: string;
     housingRequired: string;
     housingCapacity: string;

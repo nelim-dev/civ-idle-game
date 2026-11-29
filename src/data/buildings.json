@@ -337,6 +337,7 @@
     "category": "infrastructure",
     "era": "1",
     "extraction": false,
+    "unique": true,
     "produces": {
       "BuildPower": "20"
     },

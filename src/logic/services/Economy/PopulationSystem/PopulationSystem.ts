@@ -17,6 +17,19 @@ export type {
     PopulationWarning
 } from "@/shared/types/Economy";
 
+export interface ConsumptionPolicyEntryData {
+    "consumptionFactor"?: string,
+    "satisfactionModifier"?: string,
+    "growthThreshold"?: string,
+    "declineRate"?: string
+}
+
+export interface ConsumptionPolicyData {
+    "economy"?: ConsumptionPolicyEntryData,
+    "normal"?: ConsumptionPolicyEntryData,
+    "abundant"?: ConsumptionPolicyEntryData
+}
+
 export interface Population {
     "id": string,
     "name": string,
@@ -28,6 +41,8 @@ export interface Population {
     "growth": GrowthData,
     "mortality": MortalityData,
     "rebellion": RebellionData,
+    /** Балансные параметры политики питания (§15.3, §16.4). */
+    "consumptionPolicy"?: ConsumptionPolicyData,
     "open": boolean,
     "era": string
 }
@@ -88,11 +103,36 @@ export interface PopulationSystemOptions {
     workerDemandProvider?: () => Decimal;
 }
 
-/** Политика питания: экономия 50%, норма 100%, вдоволь 150% еды. */
-const FOOD_POLICY_FACTORS: Record<FoodPolicy, Decimal> = {
-    economy: new Decimal(0.5),
-    normal: new Decimal(1),
-    abundant: new Decimal(1.5)
+interface ConsumptionPolicyEntry {
+    consumptionFactor: Decimal;
+    satisfactionModifier: Decimal;
+    growthThreshold: Decimal;
+    declineRate: Decimal;
+}
+
+/**
+ * Значения политики питания по умолчанию (docs/game-design_v1.md §16.4).
+ * Контент может переопределить их через `consumptionPolicy`.
+ */
+const DEFAULT_CONSUMPTION_POLICY: Record<FoodPolicy, ConsumptionPolicyEntry> = {
+    economy: {
+        consumptionFactor: new Decimal(0.5),
+        satisfactionModifier: new Decimal(0),
+        growthThreshold: new Decimal(0.5),
+        declineRate: new Decimal(0.005)
+    },
+    normal: {
+        consumptionFactor: new Decimal(1),
+        satisfactionModifier: new Decimal(0),
+        growthThreshold: new Decimal(0),
+        declineRate: new Decimal(0)
+    },
+    abundant: {
+        consumptionFactor: new Decimal(1.5),
+        satisfactionModifier: new Decimal(0.1),
+        growthThreshold: new Decimal(0),
+        declineRate: new Decimal(0)
+    }
 };
 
 /** Порог полной забастовки из дизайна v1 (docs/game-design_v1.md §8.6). */
@@ -122,6 +162,7 @@ interface PopulationState {
 
 interface CoverageEvaluation {
     required: Record<string, Decimal>;
+    materialCoverage: Decimal;
     foodCoverage: Decimal;
     waterCoverage: Decimal;
     housingCoverage: Decimal;
@@ -255,6 +296,7 @@ export class PopulationSystem implements Saveable {
                 id: state.data.id,
                 name: state.data.name,
                 icon: state.data.icon,
+                description: state.data.description,
                 count: state.count.toFixed(2),
                 housingRequired: state.count
                     .times(new Decimal(state.data.housingRequired))
@@ -396,14 +438,19 @@ export class PopulationSystem implements Saveable {
         housingCapacity: Decimal
     ): CoverageEvaluation {
         const required = this.getRequiredConsumption(state);
-        const foodCoverage = this.getCoverage(
-            "Food",
-            required.Food ?? new Decimal(0)
-        );
-        const waterCoverage = this.getCoverage(
-            "Water",
-            required.Water ?? new Decimal(0)
-        );
+
+        // Покрытие считается по всем материальным ресурсам из consumes,
+        // поэтому добавление нового ресурса не меняет правила (§8.3).
+        const coverages: Record<string, Decimal> = {};
+        let materialCoverage = new Decimal(1);
+        for (const [resourceId, amount] of Object.entries(required)) {
+            const coverage = this.getCoverage(resourceId, amount);
+            coverages[resourceId] = coverage;
+            materialCoverage = Decimal.min(materialCoverage, coverage);
+        }
+
+        const foodCoverage = coverages.Food ?? new Decimal(1);
+        const waterCoverage = coverages.Water ?? new Decimal(1);
 
         const housingRequiredTotal = state.count.times(
             new Decimal(state.data.housingRequired)
@@ -415,13 +462,16 @@ export class PopulationSystem implements Saveable {
               )
             : new Decimal(1);
 
-        const satisfaction = Decimal.min(
-            foodCoverage,
-            Decimal.min(waterCoverage, housingCoverage)
+        const policy = this.getPolicy(state);
+        const satisfaction = this.clamp01(
+            Decimal.min(materialCoverage, housingCoverage).plus(
+                policy.satisfactionModifier
+            )
         );
 
         return {
             required,
+            materialCoverage,
             foodCoverage,
             waterCoverage,
             housingCoverage,
@@ -453,16 +503,54 @@ export class PopulationSystem implements Saveable {
         state: PopulationState
     ): Record<string, Decimal> {
         const required: Record<string, Decimal> = {};
+        const factor = this.getPolicy(state).consumptionFactor;
 
         for (const [resourceId, rate] of Object.entries(state.data.consumes)) {
-            let amount = state.count.times(new Decimal(rate));
-            if (resourceId === "Food") {
-                amount = amount.times(FOOD_POLICY_FACTORS[state.foodPolicy]);
-            }
-            required[resourceId] = amount;
+            // Политика масштабирует все материальные ресурсы группы (§8.2).
+            required[resourceId] = state.count
+                .times(new Decimal(rate))
+                .times(factor);
         }
 
         return required;
+    }
+
+    /** Параметры политики: контент переопределяет значения по умолчанию. */
+    private getPolicy(state: PopulationState): ConsumptionPolicyEntry {
+        const defaults = DEFAULT_CONSUMPTION_POLICY[state.foodPolicy];
+        const override = state.data.consumptionPolicy?.[state.foodPolicy];
+        if (!override) {
+            return defaults;
+        }
+
+        return {
+            consumptionFactor: this.readPolicyDecimal(
+                override.consumptionFactor,
+                defaults.consumptionFactor
+            ),
+            satisfactionModifier: this.readPolicyDecimal(
+                override.satisfactionModifier,
+                defaults.satisfactionModifier
+            ),
+            growthThreshold: this.readPolicyDecimal(
+                override.growthThreshold,
+                defaults.growthThreshold
+            ),
+            declineRate: this.readPolicyDecimal(
+                override.declineRate,
+                defaults.declineRate
+            )
+        };
+    }
+
+    private readPolicyDecimal(
+        value: string | undefined,
+        fallback: Decimal
+    ): Decimal {
+        if (typeof value === "string" && value.trim() !== "") {
+            return new Decimal(value);
+        }
+        return fallback;
     }
 
     private getCoverage(resourceId: string, required: Decimal): Decimal {
@@ -480,8 +568,28 @@ export class PopulationSystem implements Saveable {
         if (state.count.lte(0)) {
             return new Decimal(0);
         }
-        // Рост возможен только при полном покрытии еды и воды и свободном жилье.
-        if (evaluation.foodCoverage.lt(1) || evaluation.waterCoverage.lt(1)) {
+
+        const policy = this.getPolicy(state);
+
+        // Экономия: роста нет, при низкой удовлетворённости — убыль (§8.4).
+        if (state.foodPolicy === "economy") {
+            if (policy.growthThreshold.lte(0)) {
+                return new Decimal(0);
+            }
+            if (evaluation.satisfaction.lt(policy.growthThreshold)) {
+                return policy.declineRate
+                    .negated()
+                    .times(
+                        policy.growthThreshold
+                            .minus(evaluation.satisfaction)
+                            .div(policy.growthThreshold)
+                    );
+            }
+            return new Decimal(0);
+        }
+
+        // Норма и вдоволь: рост только при полном покрытии и свободном жилье.
+        if (evaluation.materialCoverage.lt(1)) {
             return new Decimal(0);
         }
         if (evaluation.housingCoverage.lt(1)) {
@@ -494,15 +602,23 @@ export class PopulationSystem implements Saveable {
         }
 
         const growth = state.data.growth;
-        const rate = new Decimal(growth.baseRate)
-            .plus(new Decimal(growth.foodBonus).times(evaluation.foodCoverage))
-            .plus(
-                new Decimal(growth.housingBonus).times(
-                    evaluation.housingCoverage
+        const baseRate = Decimal.min(
+            new Decimal(growth.maxGrowthRate),
+            new Decimal(growth.baseRate)
+                .plus(
+                    new Decimal(growth.foodBonus).times(
+                        evaluation.materialCoverage
+                    )
                 )
-            );
+                .plus(
+                    new Decimal(growth.housingBonus).times(
+                        evaluation.housingCoverage
+                    )
+                )
+        );
 
-        return Decimal.min(new Decimal(growth.maxGrowthRate), rate);
+        // Норма и вдоволь: рост зависит от общего уровня удовлетворённости.
+        return baseRate.times(evaluation.satisfaction);
     }
 
     private computeMortalityRate(

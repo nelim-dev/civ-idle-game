@@ -14,6 +14,14 @@ import {
 
 type PopulationOverrides = Parameters<typeof makePopulationData>[0];
 
+const NO_MORTALITY = {
+    baseRate: "0",
+    foodPenalty: "0",
+    waterPenalty: "0",
+    housingPenalty: "0",
+    maxMortalityRate: "0"
+};
+
 function setup(
     populationOverrides: PopulationOverrides = { id: "Peasants" },
     resourceOverrides: Record<string, Partial<ResourceData>> = {}
@@ -74,24 +82,71 @@ describe("PopulationSystem: потребление, покрытия и жиль
         expect(Number(getSnapshot(system).foodCoverage)).toBeCloseTo(0.5, 6);
     });
 
-    it("политика экономии снижает расход еды до 50% и не трогает воду", () => {
+    it("политика экономии снижает расход всех материальных ресурсов до 50%", () => {
         const { system, resources } = stableSetup();
 
         system.setFoodPolicy("economy");
         system.tick(new Decimal(100));
 
         expectCount(resources, "Food", 999.95);
-        expectCount(resources, "Water", 999.9);
+        expectCount(resources, "Water", 999.95);
     });
 
-    it("политика вдоволь повышает расход еды до 150% и не трогает воду", () => {
+    it("политика вдоволь повышает расход всех материальных ресурсов до 150%", () => {
         const { system, resources } = stableSetup();
 
         system.setFoodPolicy("abundant");
         system.tick(new Decimal(100));
 
         expectCount(resources, "Food", 999.85);
-        expectCount(resources, "Water", 999.9);
+        expectCount(resources, "Water", 999.85);
+    });
+
+    it("политика вдоволь даёт бонус к удовлетворённости", () => {
+        const normal = stableSetup();
+        normal.system.tick(new Decimal(5));
+        const normalSatisfaction = Number(
+            getSnapshot(normal.system).satisfaction
+        );
+
+        const abundant = stableSetup();
+        abundant.system.setFoodPolicy("abundant");
+        abundant.system.tick(new Decimal(5));
+        const abundantSatisfaction = Number(
+            getSnapshot(abundant.system).satisfaction
+        );
+
+        expect(abundantSatisfaction).toBeGreaterThan(normalSatisfaction);
+    });
+
+    it("политика экономии при низкой удовлетворённости даёт убыль населения", () => {
+        const { system } = setup({
+            id: "Peasants",
+            count: "10",
+            mortality: NO_MORTALITY
+        });
+
+        system.setFoodPolicy("economy");
+        system.tick(new Decimal(4));
+
+        const snapshot = getSnapshot(system);
+        expect(Number(snapshot.currentGrowth)).toBeLessThan(0);
+        expect(Number(snapshot.count)).toBeLessThan(10);
+    });
+
+    it("политика экономии при достаточной удовлетворённости не даёт роста", () => {
+        const { system } = setup({
+            id: "Peasants",
+            count: "10",
+            mortality: NO_MORTALITY
+        });
+
+        system.setFoodPolicy("economy");
+        system.tick(new Decimal(20));
+
+        const snapshot = getSnapshot(system);
+        expect(Number(snapshot.currentGrowth)).toBeCloseTo(0, 6);
+        expect(Number(snapshot.count)).toBeCloseTo(10, 6);
     });
 
     it("покрытия еды и воды независимы", () => {

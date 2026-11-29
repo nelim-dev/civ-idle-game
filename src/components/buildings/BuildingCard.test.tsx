@@ -23,7 +23,8 @@ const BUILDING_ID = "Sawmill";
 
 function seedBuilding(
     overrides: Record<string, unknown> = {},
-    woodCount = "100"
+    woodCount = "100",
+    extraResources: Record<string, ReturnType<typeof makeResourceSnapshot>> = {}
 ): void {
     seedEconomy({
         buildings: {
@@ -39,6 +40,7 @@ function seedBuilding(
                 maxHp: "100",
                 produces: { Wood: "2.00" },
                 consumes: { Tree: "1.00" },
+                canBuild: true,
                 ...overrides
             })
         },
@@ -48,7 +50,8 @@ function seedBuilding(
                 name: "Древесина",
                 count: woodCount,
                 storage: "1000"
-            })
+            }),
+            ...extraResources
         }
     });
 }
@@ -161,11 +164,47 @@ describe("BuildingCard", () => {
 
     it("делает постройку неактивной при нехватке материалов и показывает подсказку", async () => {
         const BuildingCard = await loadBuildingCard();
-        seedBuilding({ cost: { Wood: "100" } }, "10");
+        seedBuilding({ cost: { Wood: "100" }, canBuild: false }, "10");
 
         render(<BuildingCard buildingId={BUILDING_ID} />);
 
         expect(screen.getByRole("button", { name: "Построить" })).toBeDisabled();
         expect(screen.getByTitle(/Материал: Wood 100 \/ 10/)).toBeInTheDocument();
+    });
+
+    it("не блокирует постройку из-за BuildPower, если логика разрешила", async () => {
+        const BuildingCard = await loadBuildingCard();
+        seedBuilding(
+            {
+                cost: { Wood: "50", BuildPower: "200" },
+                canBuild: true
+            },
+            "100",
+            {
+                BuildPower: makeResourceSnapshot({
+                    id: "BuildPower",
+                    name: "Строительные мощности",
+                    count: "0",
+                    storage: "0"
+                })
+            }
+        );
+
+        render(<BuildingCard buildingId={BUILDING_ID} />);
+
+        expect(
+            screen.getByRole("button", { name: "Построить" })
+        ).toBeEnabled();
+    });
+
+    it("уважает запрет логики, даже если материалов хватает", async () => {
+        const BuildingCard = await loadBuildingCard();
+        seedBuilding({ cost: { Wood: "50" }, canBuild: false }, "100");
+
+        render(<BuildingCard buildingId={BUILDING_ID} />);
+
+        expect(
+            screen.getByRole("button", { name: "Построить" })
+        ).toBeDisabled();
     });
 });

@@ -230,6 +230,21 @@ function decaying(overrides: Partial<BuildingData> = {}): BuildingData {
     });
 }
 
+/**
+ * Уникальное здание до появления поля `unique` в типе контента.
+ * Приведение сохраняет тест компилируемым в красной стадии.
+ */
+function uniqueBuilding(overrides: Partial<BuildingData> = {}): BuildingData {
+    return {
+        ...makeBuildingData({
+            id: "CentralBase",
+            owned: "1",
+            ...overrides
+        }),
+        unique: true
+    } as unknown as BuildingData;
+}
+
 interface SetupOptions {
     buildings: BuildingData[];
     resources?: Record<string, Partial<ResourceData>>;
@@ -568,6 +583,61 @@ describe("BuildingManager: склады", () => {
 
         expect(getStorage(resourceManager, "Wood").toNumber()).toBeCloseTo(110, 6);
     });
+
+    it("масштабирует storageBonus мощностью здания", () => {
+        const warehouse = makeBuildingData({
+            id: "Warehouse",
+            category: "storage",
+            storageBonus: { Wood: "200" },
+            owned: "2",
+            power: "50"
+        });
+        const { manager, resourceManager } = setup({
+            buildings: [warehouse],
+            resources: { Wood: { count: "0", storage: "10" } }
+        });
+
+        manager.tick(d(0));
+
+        expect(getStorage(resourceManager, "Wood").toNumber()).toBeCloseTo(210, 6);
+    });
+
+    it("масштабирует storageBonus текущей эффективностью", () => {
+        const warehouse = makeBuildingData({
+            id: "Warehouse",
+            category: "storage",
+            storageBonus: { Wood: "200" },
+            owned: "1",
+            workersRequired: "10",
+            power: "100"
+        });
+        const { manager, resourceManager } = setup({
+            buildings: [warehouse],
+            resources: { Wood: { count: "0", storage: "10" } }
+        });
+
+        manager.tick(d(0));
+
+        expect(getStorage(resourceManager, "Wood").toNumber()).toBeCloseTo(10, 6);
+    });
+
+    it("не добавляет storageBonus при power = 0", () => {
+        const warehouse = makeBuildingData({
+            id: "Warehouse",
+            category: "storage",
+            storageBonus: { Wood: "200" },
+            owned: "1",
+            power: "0"
+        });
+        const { manager, resourceManager } = setup({
+            buildings: [warehouse],
+            resources: { Wood: { count: "0", storage: "10" } }
+        });
+
+        manager.tick(d(0));
+
+        expect(getStorage(resourceManager, "Wood").toNumber()).toBeCloseTo(10, 6);
+    });
 });
 
 describe("BuildingManager: строительство", () => {
@@ -603,6 +673,31 @@ describe("BuildingManager: строительство", () => {
         });
 
         expect(manager.build("Sawmill", d(1))).toBe(false);
+        expect(savedProjects(manager)).toHaveLength(0);
+    });
+
+    it("не позволяет поставить в очередь второе уникальное здание", () => {
+        const { manager } = setup({
+            buildings: [uniqueBuilding({ owned: "1" })]
+        });
+
+        expect(manager.build("CentralBase", d(1))).toBe(false);
+        expect(savedProjects(manager)).toHaveLength(0);
+    });
+
+    it("завершает проект с нулевой требуемой мощностью", () => {
+        const free = makeBuildingData({
+            id: "Free",
+            cost: {},
+            owned: "0"
+        });
+        const { manager } = setup({ buildings: [free] });
+
+        expect(manager.build("Free", d(1))).toBe(true);
+
+        manager.tick(d(0));
+
+        expect(savedBuilding(manager, "Free").owned).toBe("1");
         expect(savedProjects(manager)).toHaveLength(0);
     });
 

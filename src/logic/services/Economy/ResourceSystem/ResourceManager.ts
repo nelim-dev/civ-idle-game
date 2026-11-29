@@ -635,13 +635,27 @@ export class ResourceManager implements Saveable {
                 "resources": Object.fromEntries(Object.entries(this.resources).map(([key, value]) => [key, value.serializeForStore()])),
                 "balanceHistory": Object.fromEntries(Object.entries(this.balanceHistory).map(([key, history]) =>
                     [key,
-                        history.map(
-                            (element => ({
+                        history.map((element) => {
+                            const balance = element.income.minus(element.expense);
+                            const sign = balance.gt(0) ? "+" : "";
+                            const forecast = balance.gte(0)
+                                ? "—"
+                                : element.count.lte(0)
+                                  ? "0 ходов"
+                                  : `${Math.floor(
+                                        element.count
+                                            .div(balance.times(-1))
+                                            .toNumber()
+                                    )} ходов`;
+                            return {
                                 count: element.count.toFixed(2),
                                 income: element.income.toFixed(2),
-                                expense: element.expense.toFixed(2)
-                            })
-                            ))
+                                expense: element.expense.toFixed(2),
+                                // Производные величины для UI считает логика.
+                                balance: `${sign}${balance.toFixed(2)}`,
+                                forecast
+                            };
+                        })
                     ]
                 )
                 ),

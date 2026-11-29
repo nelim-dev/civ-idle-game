@@ -147,7 +147,7 @@ flowchart LR
 | Unit | Формулы, границы, сериализация, EventBus | Node | Vitest | ✅ |
 | Integration | Системы + EventBus + bridge + store + save | Node / jsdom | Vitest | ✅ |
 | Content | Схема и ссылки `src/data/*.json` | Node | Vitest | ✅ |
-| Component | Рендер, клики, состояния UI | jsdom | Vitest + RTL | 🟡 стек установлен, тесты — этап 4 |
+| Component | Рендер, клики, состояния UI | jsdom | Vitest + RTL | ✅ |
 | E2E | Реальный браузер, статический билд, SDK-моки | Chromium | Playwright | ⛔ позже |
 | Manual | Яндекс.Игры: sandbox, реклама, cloud saves | Yandex sandbox | Чек-лист | ⛔ позже |
 
@@ -238,14 +238,15 @@ integration-тесты, а проверяет поведение панелей.
 - раннер — Vitest 4.1.12, окружение по умолчанию `node`;
 - jsdom включается docblock-ом `// @vitest-environment jsdom` для
   `GameManager`, `GameLoop` и компонентных тестов;
-- 298 тестов зелёные (этапы 1–3 закрыты);
-- красная стадия этапа 4: `EconomySystem.commands.test.ts` — 9 тестов
-  падают из-за отсутствия подписчиков команд в `EconomySystem`;
-- компонентные тесты этапа 4 написаны и заморожены: 7 файлов, 24 теста,
-  22 failed и 2 passed. Падения: `storage = 0` показывает `∞`, `Money`
-  не скрыт, компоненты `TopBar`, `BuildingCard`, `ConstructionQueue`,
-  `BuildingsTab`, `PopulationTab` ещё не существуют. 2 passed — существующее
-  поведение группировки ресурсов и tooltip баланса;
+- **360 тестов: 360 passed, 0 failed**;
+- тесты команд этапа 4 (`EconomySystem.commands.test.ts`, 9) зелёные;
+- компонентные тесты этапа 4: 13 файлов, 40 тестов, все зелёные;
+- тесты ТЗ v1.3 зелёные: склады и жильё зависят от
+  `power`/`efficiency`; политика питания действует на все материальные
+  ресурсы и влияет на удовлетворённость и рост; уникальные здания ограничены
+  одним экземпляром; проект с `requiredPower = 0` завершается; доступность
+  постройки берётся из снимка логики, а не пересчитывается в UI;
+- тесты вкладок `src/app/page.test.tsx` проходят: навигация уже реализована;
 - для UI установлены `@testing-library/react`, `@testing-library/dom`,
   `@testing-library/jest-dom`; стратегия — §5.1;
 - покрытие — `npm run test:coverage`; приоритетные зоны — `src/logic` и
@@ -262,22 +263,19 @@ integration-тесты, а проверяет поведение панелей.
 - `SaveManager` — 7;
 - контент-валидация — 24;
 - `Building` — 14;
-- `BuildingManager` — 38;
-- `EconomySystem.buildings` — 4;
-- конец хода и порядок фаз зданий `EconomySystem` — производство, строительство,
-  износ/ремонт, порча излишков, лимит истории, сброс потоков.
-
-Красная стадия этапа 3 (реализация не начата):
-
-- `PopulationSystem` — 41 тест;
-- `BuildingManager.population` — 6;
+- `BuildingManager` — 43 (включая склады, жильё, уникальность и нулевую мощность);
+- `EconomySystem.buildings` — 6;
+- `PopulationSystem` — 44 (потребление, политика питания, демография, бунт, сохранение);
+- `BuildingManager.population` — 9;
 - `EconomySystem.population` — 7;
 - `GameManager.population` — 4;
-- `storeBridge.population` — 3.
+- `storeBridge.population` — 3;
+- конец хода и порядок фаз зданий `EconomySystem` — производство, строительство,
+  износ/ремонт, порча излишков, лимит истории, сброс потоков;
+- компонентные тесты UI — 13 файлов, 40 тестов.
 
 Пока не покрыто:
 
-- UI-компоненты;
 - E2E;
 - Yandex SDK, cloud saves, реклама, лидерборды.
 
