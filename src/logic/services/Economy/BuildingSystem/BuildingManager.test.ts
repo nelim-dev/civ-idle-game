@@ -29,6 +29,7 @@ interface BuildingManagerContract {
     setPriority(buildingId: string, priority: Decimal): void;
     setMaintenanceEnabled(buildingId: string, enabled: boolean): boolean;
     cancelBuild(buildingId: string): boolean;
+    upgrade(buildingId: string): boolean;
     serializeForSave(): SavedBuildingManager;
     deserializeForSave(data: SavedBuildingManager): void;
 }
@@ -90,6 +91,23 @@ function savedProjects(
     manager: BuildingManagerContract
 ): SavedConstructionProject[] {
     return save(manager).buildingsManager.constructionProjects;
+}
+
+/** Снимок здания для store — контракт UI, а не lossless-сохранение. */
+function storeBuilding(
+    manager: BuildingManagerContract,
+    buildingId: string
+): Record<string, unknown> {
+    const serializeForStore = (
+        manager as unknown as {
+            serializeForStore(): {
+                buildingsManager: {
+                    buildings: Record<string, Record<string, unknown>>;
+                };
+            };
+        }
+    ).serializeForStore;
+    return serializeForStore.call(manager).buildingsManager.buildings[buildingId];
 }
 
 /** Задаёт runtime-состояние здания через публичный lossless-формат. */
@@ -248,14 +266,26 @@ function uniqueBuilding(overrides: Partial<BuildingData> = {}): BuildingData {
 interface SetupOptions {
     buildings: BuildingData[];
     resources?: Record<string, Partial<ResourceData>>;
+    /** Провайдер исследования улучшений; по умолчанию исследование закрыто. */
+    upgradeUnlocked?: boolean;
 }
 
-function setup({ buildings, resources = {} }: SetupOptions): {
+function setup({
+    buildings,
+    resources = {},
+    upgradeUnlocked = false
+}: SetupOptions): {
     manager: BuildingManagerContract;
     resourceManager: ResourceManager;
 } {
     const resourceManager = createResourceManager(resources);
-    const manager = asContract(new BuildingManager(buildings, resourceManager));
+    const manager = asContract(
+        new BuildingManager(
+            buildings,
+            resourceManager,
+            () => upgradeUnlocked
+        )
+    );
     return { manager, resourceManager };
 }
 
@@ -786,7 +816,7 @@ describe("BuildingManager: строительство", () => {
         expect(projects[0].progress).toBe("0");
     });
 
-    it("внутри одного приоритета делит BuildPower пропорционально оставшейся работе", () => {
+    it("внутри одного приоритета делит BuildPower поровну между проектами", () => {
         const projectA = makeBuildingData({
             id: "ProjectA",
             cost: { Wood: "50", Stone: "20", BuildPower: "200" }
@@ -813,6 +843,159 @@ describe("BuildingManager: строительство", () => {
         expect(savedBuilding(manager, "ProjectB").owned).toBe("0");
         expectCount(resourceManager, "Wood", 950);
         expectCount(resourceManager, "Stone", 980);
+    });
+
+    it("делит BuildPower поровну при разной оставшейся работе", () => {
+        const projectA = makeBuildingData({
+            id: "ProjectA",
+            cost: { BuildPower: "200" }
+        });
+        const projectB = makeBuildingData({
+            id: "ProjectB",
+            cost: { BuildPower: "400" }
+        });
+        const { manager, resourceManager } = setup({
+            buildings: [projectA, projectB]
+        });
+        manager.build("ProjectA", d(1));
+        manager.build("ProjectB", d(1));
+        resourceManager.setResourceCount("BuildPower", d(200));
+
+        manager.tick(d(0));
+
+        const byId = Object.fromEntries(
+            savedProjects(manager).map((project) => [project.buildingId, project.progress])
+        );
+        expect(byId.ProjectA).toBe("100");
+        expect(byId.ProjectB).toBe("100");
+    });
+
+    it("передаёт остаток проекта с меньшей работой второму проекту", () => {
+        const projectA = makeBuildingData({
+            id: "ProjectA",
+            cost: { BuildPower: "50" }
+        });
+        const projectB = makeBuildingData({
+            id: "ProjectB",
+            cost: { BuildPower: "400" }
+        });
+        const { manager, resourceManager } = setup({
+            buildings: [projectA, projectB]
+        });
+        manager.build("ProjectA", d(1));
+        manager.build("ProjectB", d(1));
+        resourceManager.setResourceCount("BuildPower", d(200));
+
+        manager.tick(d(0));
+
+        expect(savedBuilding(manager, "ProjectA").owned).toBe("1");
+        const savedB = savedProjects(manager).find(
+            (project) => project.buildingId === "ProjectB"
+        );
+        expect(savedB?.progress).toBe("150");
+    });
+
+    it("делит BuildPower поровну между тремя проектами", () => {
+        const projectA = makeBuildingData({ id: "ProjectA", cost: { BuildPower: "100" } });
+        const projectB = makeBuildingData({ id: "ProjectB", cost: { BuildPower: "200" } });
+        const projectC = makeBuildingData({ id: "ProjectC", cost: { BuildPower: "300" } });
+        const { manager, resourceManager } = setup({
+            buildings: [projectA, projectB, projectC]
+        });
+        manager.build("ProjectA", d(1));
+        manager.build("ProjectB", d(1));
+        manager.build("ProjectC", d(1));
+        resourceManager.setResourceCount("BuildPower", d(300));
+
+        manager.tick(d(0));
+
+        expect(savedBuilding(manager, "ProjectA").owned).toBe("1");
+        const byId = Object.fromEntries(
+            savedProjects(manager).map((project) => [project.buildingId, project.progress])
+        );
+        expect(byId.ProjectB).toBe("100");
+        expect(byId.ProjectC).toBe("100");
+    });
+
+    it("не тратит больше BuildPower, чем доступно, при равном делении", () => {
+        const projectA = makeBuildingData({ id: "ProjectA", cost: { BuildPower: "100" } });
+        const projectB = makeBuildingData({ id: "ProjectB", cost: { BuildPower: "300" } });
+        const { manager, resourceManager } = setup({
+            buildings: [projectA, projectB]
+        });
+        manager.build("ProjectA", d(1));
+        manager.build("ProjectB", d(1));
+        resourceManager.setResourceCount("BuildPower", d(150));
+
+        manager.tick(d(0));
+
+        // 150 поровну → по 75; BuildPower уходит в 0, а не в минус.
+        const byId = Object.fromEntries(
+            savedProjects(manager).map((project) => [project.buildingId, project.progress])
+        );
+        expect(byId.ProjectA).toBe("75");
+        expect(byId.ProjectB).toBe("75");
+        expectCount(resourceManager, "BuildPower", 0);
+    });
+
+    it("ставит проекту приоритет здания", () => {
+        const building = makeBuildingData({
+            id: "Sawmill",
+            cost: { BuildPower: "10" },
+            priority: "3"
+        });
+        const { manager } = setup({ buildings: [building] });
+        manager.build("Sawmill", d(1));
+
+        expect(savedProjects(manager)[0].priority).toBe("3");
+    });
+
+    it("ограничивает приоритет проекта диапазоном 0–30", () => {
+        const high = makeBuildingData({
+            id: "High",
+            cost: { BuildPower: "10" },
+            priority: "42"
+        });
+        const low = makeBuildingData({
+            id: "Low",
+            cost: { BuildPower: "10" },
+            priority: "-5"
+        });
+        const { manager } = setup({ buildings: [high, low] });
+        manager.build("High", d(1));
+        manager.build("Low", d(1));
+
+        const byId = Object.fromEntries(
+            savedProjects(manager).map((project) => [project.buildingId, project.priority])
+        );
+        expect(byId.High).toBe("30");
+        expect(byId.Low).toBe("0");
+    });
+
+    it("меняет приоритет проекта через setConstructionPriority", () => {
+        const building = makeBuildingData({
+            id: "Sawmill",
+            cost: { BuildPower: "10" }
+        });
+        const { manager } = setup({ buildings: [building] });
+        manager.build("Sawmill", d(1));
+        manager.setConstructionPriority("Sawmill", d(5));
+
+        expect(savedProjects(manager)[0].priority).toBe("5");
+    });
+
+    it("сохраняет приоритет проекта при сериализации", () => {
+        const building = makeBuildingData({
+            id: "Sawmill",
+            cost: { BuildPower: "10" },
+            priority: "4"
+        });
+        const { manager } = setup({ buildings: [building] });
+        manager.build("Sawmill", d(1));
+
+        expect(
+            save(manager).buildingsManager.constructionProjects[0].priority
+        ).toBe("4");
     });
 
     it("отменяет проект без возврата ресурсов", () => {
@@ -946,6 +1129,61 @@ describe("BuildingManager: износ и ремонт", () => {
         expect(savedBuildingNumber(manager, "Decaying", "decayLevel")).toBeCloseTo(1, 6);
         expectCount(resourceManager, "Wood", 0);
     });
+
+    it("снижает накопленный износ на repairRate = decayPerTurn × 5 за ход", () => {
+        const { manager, resourceManager } = setup({
+            buildings: [decaying()],
+            resources: { Wood: { count: "100" } }
+        });
+        patchBuilding(manager, "Decaying", { decayLevel: "12.5" });
+
+        manager.tick(d(0));
+
+        // 12.5 + 1 (рост) − 5 (ремонт) = 8.5
+        expect(savedBuildingNumber(manager, "Decaying", "decayLevel")).toBeCloseTo(8.5, 6);
+        expectCount(resourceManager, "Wood", 95);
+    });
+
+    it("применяет частичный ремонт накопленного износа при нехватке ресурсов", () => {
+        const { manager, resourceManager } = setup({
+            buildings: [decaying()],
+            resources: { Wood: { count: "2" } }
+        });
+        patchBuilding(manager, "Decaying", { decayLevel: "10" });
+
+        manager.tick(d(0));
+
+        // 10 + 1 = 11; двух единиц ресурса хватает на 2 пункта ремонта → 9
+        expect(savedBuildingNumber(manager, "Decaying", "decayLevel")).toBeCloseTo(9, 6);
+        expectCount(resourceManager, "Wood", 0);
+    });
+
+    it("масштабирует ремонт по decayPerTurn: ×5 за ход", () => {
+        const { manager, resourceManager } = setup({
+            buildings: [decaying({ decayPerTurn: "2" })],
+            resources: { Wood: { count: "100" } }
+        });
+        patchBuilding(manager, "Decaying", { decayLevel: "50" });
+
+        manager.tick(d(0));
+
+        // 50 + 2 (рост) − 10 (ремонт) = 42
+        expect(savedBuildingNumber(manager, "Decaying", "decayLevel")).toBeCloseTo(42, 6);
+        // 10 пунктов × (maintenanceCost 1 / decayPerTurn 2) = 5
+        expectCount(resourceManager, "Wood", 95);
+    });
+
+    it("при нулевом износе тратит ровно maintenanceCost, а не ×5", () => {
+        const { manager, resourceManager } = setup({
+            buildings: [decaying({ decayPerTurn: "2" })],
+            resources: { Wood: { count: "100" } }
+        });
+
+        manager.tick(d(0));
+
+        expect(savedBuildingNumber(manager, "Decaying", "decayLevel")).toBeCloseTo(0, 6);
+        expectCount(resourceManager, "Wood", 99);
+    });
 });
 
 describe("BuildingManager: урон и снос", () => {
@@ -981,6 +1219,112 @@ describe("BuildingManager: урон и снос", () => {
         manager.destroyBuilding("Walled", d(2000));
 
         expect(savedBuilding(manager, "Walled").owned).toBe("0");
+    });
+});
+
+describe("BuildingManager: снимок для store", () => {
+    it("считает суммарные потоки, склады и жильё группы", () => {
+        const building = makeBuildingData({
+            id: "Sawmill",
+            produces: { Wood: "2" },
+            consumes: { Tree: "1" },
+            storageBonus: { Wood: "10" },
+            housingCapacity: "4",
+            owned: "3",
+            power: "50"
+        });
+        const { manager } = setup({ buildings: [building] });
+        // Износ 25% → эффективность 0.75; рабочие не требуются.
+        patchBuilding(manager, "Sawmill", { decayLevel: "25" });
+
+        manager.tick(d(0));
+
+        const snapshot = storeBuilding(manager, "Sawmill");
+        // effectiveRate = 0.5 (power) × 0.75 (износ) × 1 (уровень) = 0.375.
+        expect(snapshot.currentProduces).toEqual({ Wood: "2.25" });
+        expect(snapshot.currentConsumes).toEqual({ Tree: "1.13" });
+        expect(snapshot.totalStorageBonus).toEqual({ Wood: "11.25" });
+        expect(snapshot.totalHousingCapacity).toBe("4.50");
+    });
+});
+
+describe("BuildingManager: улучшение зданий", () => {
+    function upgradable(overrides: Partial<BuildingData> = {}): BuildingData {
+        return makeBuildingData({
+            id: "Sawmill",
+            cost: { Wood: "50", Stone: "20", BuildPower: "200" },
+            owned: "1",
+            level: "1",
+            maxLevel: "3",
+            ...overrides
+        });
+    }
+
+    it("не разрешает улучшение без исследования", () => {
+        const { manager } = setup({ buildings: [upgradable()] });
+
+        const snapshot = storeBuilding(manager, "Sawmill");
+        expect(snapshot.canUpgrade).toBe(false);
+        expect(snapshot.upgradeReason).toBe("research");
+    });
+
+    it("не разрешает улучшение на максимальном уровне", () => {
+        const { manager } = setup({
+            buildings: [upgradable({ level: "3", maxLevel: "3" })],
+            upgradeUnlocked: true
+        });
+
+        const snapshot = storeBuilding(manager, "Sawmill");
+        expect(snapshot.canUpgrade).toBe(false);
+        expect(snapshot.upgradeReason).toBe("maxLevel");
+    });
+
+    it("не разрешает улучшение при нехватке материалов", () => {
+        const { manager } = setup({
+            buildings: [upgradable()],
+            resources: { Wood: { count: "10" } },
+            upgradeUnlocked: true
+        });
+
+        const snapshot = storeBuilding(manager, "Sawmill");
+        expect(snapshot.canUpgrade).toBe(false);
+        expect(snapshot.upgradeReason).toBe("materials");
+    });
+
+    it("разрешает улучшение при исследовании, уровне и материалах", () => {
+        const { manager } = setup({
+            buildings: [upgradable()],
+            upgradeUnlocked: true
+        });
+
+        const snapshot = storeBuilding(manager, "Sawmill");
+        expect(snapshot.canUpgrade).toBe(true);
+        expect(snapshot.upgradeReason).toBe(null);
+    });
+
+    it("повышает уровень и списывает стоимость, не меняя owned", () => {
+        const { manager, resourceManager } = setup({
+            buildings: [upgradable()],
+            upgradeUnlocked: true
+        });
+
+        // levelCostFactor(level 1) = 1; upgradeCostRate = 1 → стоимость = base cost.
+        expect(manager.upgrade("Sawmill")).toBe(true);
+
+        const snapshot = storeBuilding(manager, "Sawmill");
+        expect(snapshot.level).toBe("2");
+        expect(snapshot.owned).toBe("1");
+        // BuildPower в улучшении не участвует.
+        expectCount(resourceManager, "Wood", 950);
+        expectCount(resourceManager, "Stone", 980);
+        expectCount(resourceManager, "BuildPower", 0);
+    });
+
+    it("не улучшает без исследования", () => {
+        const { manager } = setup({ buildings: [upgradable()] });
+
+        expect(manager.upgrade("Sawmill")).toBe(false);
+        expect(storeBuilding(manager, "Sawmill").level).toBe("1");
     });
 });
 

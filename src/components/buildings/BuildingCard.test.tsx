@@ -40,6 +40,14 @@ function seedBuilding(
                 maxHp: "100",
                 produces: { Wood: "2.00" },
                 consumes: { Tree: "1.00" },
+                // Суммарные потоки группы: базовая ставка × owned × power ×
+                // efficiency × levelFactor. Логика считает их и кладёт в снимок.
+                currentProduces: { Wood: "2.25" },
+                currentConsumes: { Tree: "1.13" },
+                storageBonus: { Wood: "10" },
+                housingCapacity: "4",
+                totalStorageBonus: { Wood: "11.25" },
+                totalHousingCapacity: "4.50",
                 canBuild: true,
                 ...overrides
             })
@@ -73,8 +81,22 @@ describe("BuildingCard", () => {
         expect(screen.getByText(/Эффективность:\s*0\.75/)).toBeInTheDocument();
         expect(screen.getByText(/Износ:\s*12/)).toBeInTheDocument();
         expect(screen.getByText(/HP:\s*80\s*\/\s*100/)).toBeInTheDocument();
-        expect(screen.getByText(/Производит:.*Wood.*2\.00/)).toBeInTheDocument();
-        expect(screen.getByText(/Потребляет:.*Tree.*1\.00/)).toBeInTheDocument();
+        expect(screen.getByText(/Производит:.*Wood.*2\.25/)).toBeInTheDocument();
+        expect(screen.getByText(/Потребляет:.*Tree.*1\.13/)).toBeInTheDocument();
+    });
+
+    it("показывает суммарные склады и жильё, а базовые ставки — в подсказке", async () => {
+        const BuildingCard = await loadBuildingCard();
+        seedBuilding();
+
+        render(<BuildingCard buildingId={BUILDING_ID} />);
+
+        expect(screen.getByText(/Склады:.*Wood.*11\.25/)).toBeInTheDocument();
+        expect(screen.getByText(/Жильё:.*4\.50/)).toBeInTheDocument();
+        // Базовая ставка одного здания остаётся в подсказке.
+        expect(
+            screen.getByText(/Производит:/).getAttribute("title")
+        ).toContain("Wood 2.00");
     });
 
     it("меняет мощность командой building:power", async () => {
@@ -206,5 +228,34 @@ describe("BuildingCard", () => {
         expect(
             screen.getByRole("button", { name: "Построить" })
         ).toBeDisabled();
+    });
+
+    it("показывает кнопку улучшения и блокирует её без исследования", async () => {
+        const BuildingCard = await loadBuildingCard();
+        seedBuilding({ canUpgrade: false, upgradeReason: "research" });
+
+        render(<BuildingCard buildingId={BUILDING_ID} />);
+
+        const button = screen.getByRole("button", { name: "Улучшить" });
+        expect(button).toBeDisabled();
+        expect(button.getAttribute("title")).toContain("исследован");
+    });
+
+    it("отправляет building:upgrade при доступном улучшении", async () => {
+        const BuildingCard = await loadBuildingCard();
+        seedBuilding({
+            canUpgrade: true,
+            upgradeReason: null,
+            upgradeCost: { Wood: "50" }
+        });
+        const send = vi.spyOn(getGameManager(), "send");
+
+        render(<BuildingCard buildingId={BUILDING_ID} />);
+
+        fireEvent.click(screen.getByRole("button", { name: "Улучшить" }));
+
+        expect(send).toHaveBeenCalledWith("building:upgrade", {
+            buildingId: BUILDING_ID
+        });
     });
 });

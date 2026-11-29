@@ -70,9 +70,34 @@ export function BuildingCard({ buildingId }: BuildingCardProps) {
         (readNumber(power) * readNumber(efficiency)).toFixed(2);
     const powerOptions = Array.from({ length: 21 }, (_, index) => index * 5);
 
+    // Базовые ставки одного здания — для подсказки; суммарные потоки группы
+    // приходят из снимка логики (docs/ui.md §6.2.2).
     const produces = readRecord(building.produces);
     const consumes = readRecord(building.consumes);
+    const currentProduces = readRecord(building.currentProduces);
+    const currentConsumes = readRecord(building.currentConsumes);
+    const totalStorageBonus = readRecord(building.totalStorageBonus);
+    const totalHousingCapacity = readString(building.totalHousingCapacity, "0");
     const cost = readRecord(building.cost);
+
+    // Улучшение: кнопка видна всегда, доступность считает логика (§6.6).
+    const canUpgrade =
+        typeof building.canUpgrade === "boolean" ? building.canUpgrade : false;
+    const upgradeReason = readString(building.upgradeReason, "");
+    const upgradeCost = readRecord(building.upgradeCost);
+    const upgradeReasonText: Record<string, string> = {
+        research: "Требуется исследование улучшений",
+        maxLevel: "Достигнут максимальный уровень",
+        materials: "Недостаточно материалов",
+        owned: "Нет построенных зданий"
+    };
+    const upgradeCostText = Object.entries(upgradeCost)
+        .filter(([resourceId]) => resourceId !== "BuildPower")
+        .map(([resourceId, amount]) => `${resourceId} ${readString(amount)}`)
+        .join(", ");
+    const upgradeTooltip =
+        upgradeReasonText[upgradeReason] ??
+        (upgradeCostText ? `Стоимость: ${upgradeCostText}` : "Улучшение недоступно");
 
     // BuildPower — поток, а не складской запас: в стоимость материалов
     // для подсказки он не входит.
@@ -128,8 +153,14 @@ export function BuildingCard({ buildingId }: BuildingCardProps) {
                 <div>
                     HP: {hp} / {maxHp}
                 </div>
-                <div>Производит: {formatRates(produces)}</div>
-                <div>Потребляет: {formatRates(consumes)}</div>
+                <div title={formatRates(produces)}>
+                    Производит: {formatRates(currentProduces)}
+                </div>
+                <div title={formatRates(consumes)}>
+                    Потребляет: {formatRates(currentConsumes)}
+                </div>
+                <div>Склады: {formatRates(totalStorageBonus)}</div>
+                <div>Жильё: {totalHousingCapacity}</div>
             </div>
 
             <div className="flex flex-col gap-2 border-t border-border pt-2">
@@ -226,6 +257,15 @@ export function BuildingCard({ buildingId }: BuildingCardProps) {
                         }
                     >
                         Снести
+                    </button>
+                    <button
+                        type="button"
+                        disabled={!canUpgrade}
+                        title={upgradeTooltip}
+                        className="rounded border border-border px-2 py-1 disabled:cursor-not-allowed disabled:opacity-50"
+                        onClick={() => send("building:upgrade", { buildingId })}
+                    >
+                        Улучшить
                     </button>
                 </div>
             </div>

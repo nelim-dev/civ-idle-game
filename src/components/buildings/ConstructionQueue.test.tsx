@@ -57,7 +57,29 @@ describe("ConstructionQueue", () => {
         expect(screen.getByText("Лесопилка")).toBeInTheDocument();
         expect(screen.getByText(/2 шт\./)).toBeInTheDocument();
         expect(screen.getByText(/Прогресс:\s*1\s*\/\s*5/)).toBeInTheDocument();
-        expect(screen.getByText(/Приоритет:\s*0/)).toBeInTheDocument();
+        expect(screen.getByLabelText("Приоритет проекта")).toHaveValue("0");
+    });
+
+    it("меняет приоритет проекта командой construction:priority", async () => {
+        const ConstructionQueue = await loadConstructionQueue();
+        seedEconomy({
+            buildings: {
+                Sawmill: makeBuildingSnapshot("Sawmill", { name: "Лесопилка" })
+            },
+            constructionProjects: [project("Sawmill")]
+        });
+        const send = vi.spyOn(getGameManager(), "send");
+
+        render(<ConstructionQueue />);
+
+        fireEvent.change(screen.getByLabelText("Приоритет проекта"), {
+            target: { value: "7" }
+        });
+
+        expect(send).toHaveBeenCalledWith("construction:priority", {
+            buildingId: "Sawmill",
+            priority: 7
+        });
     });
 
     it("отменяет проект командой construction:cancel", async () => {

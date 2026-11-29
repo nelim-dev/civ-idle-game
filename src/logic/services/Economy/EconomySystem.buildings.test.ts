@@ -111,6 +111,17 @@ interface SnapshotWithBuildings {
         requiredPower: string;
         priority: string;
     }>;
+    balanceHistory?: Record<string, Array<{ income: string; expense: string }>>;
+    resourceBreakdown?: Record<
+        string,
+        Array<{
+            buildingId: string;
+            name: string;
+            produces: string;
+            consumes: string;
+            maintenanceCost: string;
+        }>
+    >;
 }
 
 function snapshot(system: EconomySystem): SnapshotWithBuildings {
@@ -208,5 +219,56 @@ describe("EconomySystem: здания", () => {
 
         expect(snapshot(system).buildings.Free.owned).toBe("1");
         expect(snapshot(system).constructionProjects).toEqual([]);
+    });
+});
+
+describe("EconomySystem: раскрытие баланса ресурсов", () => {
+    function breakdownFarm(): BuildingData {
+        return makeBuildingData({
+            id: "Farm",
+            produces: { Food: "10" },
+            consumes: { Water: "5" },
+            cost: { Wood: "100" },
+            decayPerTurn: "1",
+            owned: "1"
+        });
+    }
+
+    it("раскрывает ресурс по зданиям и суммируется в доход/расход", () => {
+        const { system, eventBus } = createSystem([breakdownFarm()]);
+
+        eventBus.emit("tick");
+
+        const state = snapshot(system);
+        const food = state.resourceBreakdown?.Food ?? [];
+        const water = state.resourceBreakdown?.Water ?? [];
+        const wood = state.resourceBreakdown?.Wood ?? [];
+
+        expect(food).toHaveLength(1);
+        expect(food[0].buildingId).toBe("Farm");
+        expect(food[0].name).toBe("Farm");
+        expect(Number(food[0].produces)).toBeCloseTo(10, 6);
+        expect(Number(water[0].consumes)).toBeCloseTo(5, 6);
+        expect(Number(wood[0].maintenanceCost)).toBeCloseTo(1, 6);
+
+        const history = state.balanceHistory ?? {};
+        const lastFood = history.Food?.[history.Food.length - 1];
+        const lastWater = history.Water?.[history.Water.length - 1];
+        const lastWood = history.Wood?.[history.Wood.length - 1];
+
+        expect(Number(lastFood?.income)).toBeCloseTo(10, 6);
+        expect(Number(lastWater?.expense)).toBeCloseTo(5, 6);
+        expect(Number(lastWood?.expense)).toBeCloseTo(1, 6);
+    });
+
+    it("не раскрывает закрытые ресурсы", () => {
+        const resources = createResources({ Wood: { open: false } });
+        const { system, eventBus } = createSystem([breakdownFarm()], resources);
+
+        eventBus.emit("tick");
+
+        const breakdown = snapshot(system).resourceBreakdown ?? {};
+        expect(breakdown.Wood).toBeUndefined();
+        expect(breakdown.Food).toBeDefined();
     });
 });

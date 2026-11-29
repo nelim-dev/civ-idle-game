@@ -151,6 +151,36 @@ describe("storeBridge", () => {
         });
     });
 
+    describe("economy:changed", () => {
+        it("синхронизирует store после команды без ожидания тика", () => {
+            const manager = getGameManager();
+            initStoreBridge();
+
+            manager.send("building:power", {
+                buildingId: "CentralBase",
+                power: 40
+            });
+
+            expect(
+                useGameStore.getState().economy.buildings?.CentralBase?.power
+            ).toBe("40");
+        });
+
+        it("после disposeStoreBridge команды больше не синхронизируют store", () => {
+            const manager = getGameManager();
+            initStoreBridge();
+            disposeStoreBridge();
+            const before = useGameStore.getState().economy;
+
+            manager.send("building:power", {
+                buildingId: "CentralBase",
+                power: 40
+            });
+
+            expect(useGameStore.getState().economy).toEqual(before);
+        });
+    });
+
     describe("disposeStoreBridge", () => {
         it("отписывает от tick, speed:changed и loadGame", () => {
             initStoreBridge();

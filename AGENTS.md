@@ -3,8 +3,9 @@
 ## Project
 
 Браузерная экономическая idle-игра: Next.js + React + TypeScript + Zustand.
-Главная ценность — **слоистая архитектура**: логика не зависит от UI,
-модули логики общаются через EventBus.
+Целевая площадка — Яндекс.Игры, язык — только русский, интерфейс —
+десктоп-первый, оффлайн-прогресса нет. Главная ценность — **слоистая
+архитектура**: логика не зависит от UI, модули логики общаются через EventBus.
 
 ## Документация
 
@@ -18,13 +19,21 @@
   какие есть известные расхождения. Описывает факт, а не ожидание.
 - [Журнал решений](docs/decisions.md) — почему приняты ключевые решения.
   Новые архитектурные и геймдизайн-решения фиксируй здесь.
+- [Интерфейс игры](docs/ui.md) — внешний вид, состав панелей и поведение UI.
+  **Источник истины для UI.**
+- [Баги ручного тестирования UI](docs/bugs.md) — журнал «симптом → причина →
+  решение»; снимок факта, не заменяет дизайн и архитектуру.
+- [Аудит зависимостей](docs/security-audit.md) — известные уязвимости,
+  их применимость и план устранения.
 - [Парадигма тестирования](docs/testing.md) — принципы, уровни, границы
   слоёв и текущее состояние тестов. **Источник истины для тестовой парадигмы.**
 - [Стратегия тестирования](plans/testing-strategy.md) — текущий план и порядок
   покрытия; не заменяет парадигму.
-- [Первый этап Vitest](plans/vitest-first-stage.md) — текущий план настройки
-  тестов и покрытия базовых модулей.
-- `docs/game-design.md` — исходный черновик; актуальные правила — в v1.
+- [Первый этап Vitest](plans/vitest-first-stage.md) — план настройки тестов
+  и покрытия базовых модулей.
+- [Дорожная карта MVP](plans/mvp-roadmap.md) — этапы, критерии готовности
+  и порядок работ.
+- Остальные файлы `plans/` — планы отдельных задач; нормативной силы не имеют.
 
 Правила:
 
@@ -46,7 +55,9 @@ Bridge (src/integration/) — единственное место встречи
 Logic (GameLoop, GameManager, сервисы) — знает только EventBus, shared-типы и JSON
 ```
 
-Store и bridge — не доменные слои, а механизмы связи. Подробности —
+Store и bridge — не доменные слои, а механизмы связи. Снимок для store
+формирует `EconomySystem.serialize()`, bridge получает его через
+`GameManager.serializeEconomy()`. Подробности —
 [`docs/architecture.md`](docs/architecture.md).
 
 Ключевые модули:
@@ -54,19 +65,32 @@ Store и bridge — не доменные слои, а механизмы свя
 - **EventBus** (`src/logic/EventBus.ts`) — `on/off/emit`, единственный канал
   межсистемного общения.
 - **GameManager** (`src/logic/GameManager.ts`) — оркестратор и фасад команд
-  (`send(event, payload)`), содержит системы.
+  (`send(event, payload)`), содержит системы и регистрирует `Saveable`.
 - **GameLoop** (`src/logic/GameLoop.ts`) — тик, скорость, fast-forward.
 - **EconomySystem** (`src/logic/services/Economy/`) — модуль экономики,
-  подписан на `"tick"`; внутри `ResourceSystem`, позже `BuildingSystem`
-  и `PopulationSystem`.
-- **SaveManager** (`src/logic/services/GameSave/`) — сохранения через EventBus.
-- **store** (`src/store/gameStore.ts`) — Zustand, только данные для UI.
-- **bridge** (`src/integration/storeBridge.ts`) — EventBus → `serialize()` → store.
+  подписан на `"tick"` и команды UI; внутри `ResourceManager`,
+  `BuildingManager` и `PopulationSystem`.
+- **BuildingManager** (`src/logic/services/Economy/BuildingSystem/`) — здания,
+  рабочие, производство, очередь строительства, износ, урон и ремонт.
+- **PopulationSystem** (`src/logic/services/Economy/PopulationSystem/`) —
+  население, потребление, демография, бунт, гражданская война и рабочие.
+- **SaveManager** (`src/logic/services/GameSave/`) — сохранения через EventBus;
+  сейчас регистрирует только `EconomySystem`, который сериализует ресурсы,
+  здания и население.
+- **store** (`src/store/gameStore.ts`) — Zustand, только данные для UI:
+  `economy: EconomySnapshot`, `gameStep`, `gameSpeed`.
+- **bridge** (`src/integration/storeBridge.ts`) — подписан на `tick`,
+  `loadGame`, `speed:changed`; `serializeEconomy()` → store.
+- **UI** (`src/components/`, `src/app/page.tsx`) — панели по доменам
+  (`layout/`, `resources/`, `buildings/`, `population/`); composition root
+  инициализирует bridge и запускает цикл.
 
 ### Инварианты
 
 - `src/logic/**` не импортирует `@/store/*`, `GameState` и UI.
 - `useGameStore.setState` вызывается только в `src/integration/storeBridge.ts`.
+  Исключение — тесты: store наполняется фикстурой как тестовый шов
+  (`docs/testing.md` §5.1).
 - `GameLoop` и `GameManager` создаются только через `getGameLoop()` /
   `getGameManager()`. Синглтоны живут на `globalThis`, не в скоупе модуля;
   `new` на top-level и вне аксессоров запрещён.
@@ -81,28 +105,47 @@ Store и bridge — не доменные слои, а механизмы свя
 
 ## Данные и типы
 
-- `src/data/*.json` — статический контент, только чтение. Runtime-экземпляры
-  создаёт логика при инициализации.
-- `XxxData` — wire-формат (числа строками), `IXxx` — контракт класса
-  (числа `Decimal`). Класс `implements IXxx`.
-- `XxxData` переносится в `src/shared/types/`, только если используется
-  больше чем одним слоем. `IXxx` всегда остаётся в файле класса.
+- Актуальный контент — `src/data/resource.json`, `src/data/buildings.json`,
+  `src/data/population.json`; только чтение. Runtime-экземпляры создаёт логика
+  при инициализации. `resources.json` и `generators.json` — легаси.
+- Wire-формат контента (`ResourceData`, `BuildingData`, `Population`) хранит
+  числа строками; runtime-контракты (`IXxx` или классы) работают с `Decimal`.
+- Wire-типы переносятся в `src/shared/types/`, только если используются
+  больше чем одним слоем. Контракт класса остаётся в файле класса.
+- Контракт снимка для store — `EconomySnapshot`
+  (`src/shared/types/Economy.ts`): только форматированные строки, без `Decimal`.
+  Снимок здания содержит суммарные `currentProduces`, `currentConsumes`,
+  `totalStorageBonus`, `totalHousingCapacity` и `canUpgrade`/`upgradeCost`/
+  `upgradeReason`; `EconomySnapshot` содержит `resourceBreakdown` по зданиям.
 - Два независимых формата сериализации:
   - `serializeForStore()` — форматированные строки для UI (`toFixed`);
   - `serializeForSave()` / `deserializeForSave()` — lossless (`toString`).
   Смешивать форматы нельзя: сохранение потеряет точность Decimal, store
   получит нечитаемые числа.
 - Всё сохраняемое реализует `Saveable`
-  (`src/logic/services/GameSave/Isaveable.ts`) и регистрируется в `SaveManager`.
+  (`src/logic/services/GameSave/Isaveable.ts`). Сейчас в `SaveManager`
+  зарегистрирован только `EconomySystem`; он сериализует ресурсы, здания
+  и население через свои менеджеры.
 
 ## Код
 
-- TypeScript strict, без `any` в новом коде.
+- TypeScript strict, без `any` в новом коде. Существующие `any` в
+  `EventBus.emit` и `GameManager.send` — известное легаси; новый код их
+  не расширяет.
 - Комментарии — по-русски, там где логика не очевидна.
 - Классы и файлы классов — PascalCase, имя файла = имя класса.
-- Один файл = один класс + его интерфейсы.
-- События: `"tick"`, `"speed:changed"`, `"economy:changed"`;
-  стиль `noun:past_tense` или глагол для команд.
+- Один файл = один класс + его интерфейсы. Файл-контракт может содержать
+  только интерфейс/тип (например `Isaveable.ts`).
+- Системные события: `"tick"`, `"speed:changed"`, `"economy:changed"`
+  (испускается `EconomySystem` после команды UI; bridge синхронизирует store).
+- Команды UI: `"building:build"`, `"building:destroy"`, `"building:power"`,
+  `"building:priority"`, `"building:maintenance"`, `"building:upgrade"`,
+  `"construction:cancel"`, `"construction:priority"`, `"population:foodPolicy"`.
+- Сохранение: `"saveGame"`, `"loadGame"`; после `"loadGame"` bridge
+  синхронизирует store.
+- Стиль: команды — `noun:verb` (`building:build`); события-факты —
+  `noun:past_tense` или устоявшиеся имена (`tick`, `speed:changed`).
+  Имена событий стабильны.
 - Иерархия: `System` координирует модуль, `Manager` управляет коллекцией
   однотипных сущностей, класс без суффикса описывает одну сущность.
 - Внутри одной системы менеджеры могут вызывать публичные методы друг друга
@@ -110,7 +153,8 @@ Store и bridge — не доменные слои, а механизмы свя
   Между системами — только EventBus.
 - Ресурсы меняет только `ResourceManager`. Другие менеджеры передают
   `ResourceRequest[]` и вызывают `processRequests` / `applyRequests`,
-  а не мутируют `Resource` и не используют `getResource`/`getAllResources`.
+  а не мутируют `Resource`. Чтение и изменение складов — через публичные
+  методы `ResourceManager` (`getResourceCount`, `addStorage`, `reduceStorage`).
 - Запросы на одну фазу собираются одним батчем: приоритеты и дефицит
   распределяются по общему массиву, а не по каждому зданию отдельно.
 - Внутри подсистемы прямой вызов допустим по цепочке «менеджер → своя
@@ -122,11 +166,16 @@ Store и bridge — не доменные слои, а механизмы свя
 
 ## Тесты
 
-- Раннер — Vitest. Unit-тесты лежат рядом с кодом:
-  `src/logic/**/*.test.ts`, позже `src/integration/**` и
-  `src/components/**/*.test.tsx`.
-- Общая инфраструктура — `src/test/` (setup, helpers, fixtures, mocks).
-  Это не папка для самих тестов.
+- Раннер — Vitest. Тесты лежат рядом с кодом:
+  `src/logic/**/*.test.ts`, `src/integration/**/*.test.ts`,
+  `src/components/**/*.test.tsx`, `src/app/**/*.test.tsx`;
+  контент — `src/data/content.test.ts`.
+- Общая инфраструктура — `src/test/` (`setup.ts`, `fixtures/`, `helpers/`;
+  `mocks/` — по мере необходимости). Это не папка для самих тестов.
+- Component-тесты: jsdom через docblock `// @vitest-environment jsdom`,
+  React Testing Library; store наполняется фикстурой через `setState`,
+  команды проверяются шпионом публичного фасада. CSS, layout и реальные
+  таймеры не тестируются. Подробнее — `docs/testing.md` §5.1.
 - Ожидаемое поведение берётся из `docs/game-design_v1.md`, а не из текущей
   реализации. Если тест и код расходятся — сначала выясни, что неверно.
 - Ожидание инвариантно к контенту: тест проверяет правило механики и
@@ -135,9 +184,11 @@ Store и bridge — не доменные слои, а механизмы свя
   (например, единственное главное здание). Контент-тест — исключение:
   он закрепляет контракт данных.
 - Известный баг оформляется `test.fails` с комментарием и ссылкой на
-  `docs/status.md`; после исправления тест становится обычным.
-- Уровни, стек и порядок покрытия — в
+  `docs/status.md`; после исправления тест становится обычным. Баги ручного
+  тестирования UI фиксируются в `docs/bugs.md`.
+- Уровни, стек и порядок покрытия — в `docs/testing.md` и
   [`plans/testing-strategy.md`](plans/testing-strategy.md).
+- Текущее состояние покрытия — `docs/testing.md` §6 и `docs/status.md`.
 
 ## TDD: тесты раньше реализации
 
@@ -190,6 +241,7 @@ Store и bridge — не доменные слои, а механизмы свя
 
 - `npm run dev` — dev-сервер, основной способ ручной проверки
 - `npm run build` — production build
+- `npm start` — запуск production-сборки
 - `npm run lint` — ESLint
 - `npm run test` — Vitest, один прогон
 - `npm run test:watch` — Vitest в watch-режиме
@@ -199,7 +251,7 @@ Store и bridge — не доменные слои, а механизмы свя
 
 - Не добавлять новые зависимости без запроса.
 - Не переименовывать файлы, классы и события «для красоты».
-- Не менять `src/data/*.json`.
+- Не менять `src/data/*.json` без согласованного ТЗ.
 - Не переписывать `EventBus` — он стабилен.
 - Не трогать `next.config.ts`, `tsconfig.json`, `package.json` без запроса.
 - Не генерировать заглушки/TODO вместо реализации.
@@ -214,7 +266,10 @@ Store и bridge — не доменные слои, а механизмы свя
 Не входят в v1, не поддерживаются и не используются в новом коде:
 
 - `src/logic/services/Economy/Generator.ts`, `src/data/generators.json`;
-- `src/data/resources.json`;
+- `src/components/GeneratorList.tsx` — использует команду `buildGenerator`
+  без реального подписчика;
+- `src/data/resources.json` — легаси; актуальный контент ресурсов —
+  `src/data/resource.json`;
 - `src/hooks/useGameState.ts`.
 
 Удаление оставшихся ссылок на них — отдельная задача, не часть текущей.

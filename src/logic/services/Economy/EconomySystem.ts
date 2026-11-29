@@ -8,6 +8,7 @@ import { PopulationSystem } from "./PopulationSystem/PopulationSystem";
 import type { Population } from "./PopulationSystem/PopulationSystem";
 import type { ResourceData } from "@/shared/types/Resource";
 import type {
+    BuildingResourceBreakdown,
     EconomySnapshot,
     FoodPolicy,
     PopulationWarning
@@ -17,6 +18,8 @@ export class EconomySystem implements Saveable{
     private tickSubscribeOff: () => void;
     /** Отписки от команд UI; нужны для чистого жизненного цикла системы. */
     private commandSubscribeOffs: Array<() => void> = [];
+    /** Канал событий: после команд UI испускаем "economy:changed". */
+    private eventBus: EventBus;
     private resourcesManager: ResourceManager;
     private buildingManager: BuildingManager;
     private populationSystem: PopulationSystem;
@@ -26,6 +29,7 @@ export class EconomySystem implements Saveable{
         buildingsData: BuildingData[] = [],
         populationData: Population[] = []
     ){
+        this.eventBus = eventBus;
         this.tickSubscribeOff = eventBus.on("tick", this.handleTick);
         this.resourcesManager = new ResourceManager(resourcesData);
         this.buildingManager = new BuildingManager(buildingsData, this.resourcesManager);
@@ -44,16 +48,24 @@ export class EconomySystem implements Saveable{
 
         // Команды UI приходят через фасад GameManager.send() в EventBus.
         // EconomySystem — единственный подписчик, который делегирует их
-        // своим менеджерам; UI не вызывает логику напрямую.
+        // своим менеджерам; UI не вызывает логику напрямую. После обработки
+        // команды испускаем "economy:changed", чтобы bridge обновил store
+        // без ожидания следующего тика (docs/architecture.md).
+        const withSync = (handler: (payload?: unknown) => void) =>
+            (payload?: unknown): void => {
+                handler(payload);
+                this.eventBus.emit("economy:changed");
+            };
         this.commandSubscribeOffs = [
-            eventBus.on("building:build", this.handleBuildingBuild),
-            eventBus.on("building:destroy", this.handleBuildingDestroy),
-            eventBus.on("building:power", this.handleBuildingPower),
-            eventBus.on("building:priority", this.handleBuildingPriority),
-            eventBus.on("building:maintenance", this.handleBuildingMaintenance),
-            eventBus.on("construction:cancel", this.handleConstructionCancel),
-            eventBus.on("construction:priority", this.handleConstructionPriority),
-            eventBus.on("population:foodPolicy", this.handlePopulationFoodPolicy)
+            eventBus.on("building:build", withSync(this.handleBuildingBuild)),
+            eventBus.on("building:destroy", withSync(this.handleBuildingDestroy)),
+            eventBus.on("building:power", withSync(this.handleBuildingPower)),
+            eventBus.on("building:priority", withSync(this.handleBuildingPriority)),
+            eventBus.on("building:maintenance", withSync(this.handleBuildingMaintenance)),
+            eventBus.on("building:upgrade", withSync(this.handleBuildingUpgrade)),
+            eventBus.on("construction:cancel", withSync(this.handleConstructionCancel)),
+            eventBus.on("construction:priority", withSync(this.handleConstructionPriority)),
+            eventBus.on("population:foodPolicy", withSync(this.handlePopulationFoodPolicy))
         ];
     }
 
@@ -122,6 +134,13 @@ export class EconomySystem implements Saveable{
         this.buildingManager.setMaintenanceEnabled(buildingId, data.enabled);
     };
 
+    private handleBuildingUpgrade = (payload?: unknown): void => {
+        const data = this.readPayload(payload);
+        const buildingId = this.readString(data.buildingId);
+        if (!buildingId) return;
+        this.buildingManager.upgrade(buildingId);
+    };
+
     private handleConstructionCancel = (payload?: unknown): void => {
         const data = this.readPayload(payload);
         const buildingId = this.readString(data.buildingId);
@@ -181,11 +200,31 @@ export class EconomySystem implements Saveable{
             resources: resourcesData.resourcesManager.resources,
             balanceHistory: resourcesData.resourcesManager.balanceHistory,
             balanceHistoryLength: Number(resourcesData.resourcesManager.balanceHistoryLength),
+            resourceBreakdown: this.serializeResourceBreakdown(),
             buildings: buildingsData.buildings,
             constructionProjects: buildingsData.constructionProjects,
             population,
             warnings
         };
+    }
+
+    /** Разбивка баланса по зданиям в формате снимка (docs/ui.md §6.1.1). */
+    private serializeResourceBreakdown(): Record<
+        string,
+        BuildingResourceBreakdown[]
+    > {
+        const breakdown = this.buildingManager.getResourceBreakdown();
+        const result: Record<string, BuildingResourceBreakdown[]> = {};
+        for (const [resourceId, entries] of Object.entries(breakdown)) {
+            result[resourceId] = entries.map((entry) => ({
+                buildingId: entry.buildingId,
+                name: entry.name,
+                produces: entry.produces.toFixed(2),
+                consumes: entry.consumes.toFixed(2),
+                maintenanceCost: entry.maintenanceCost.toFixed(2)
+            }));
+        }
+        return result;
     }
 
     public serializeForSave(): Record<string, any>{

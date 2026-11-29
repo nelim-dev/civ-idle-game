@@ -25,7 +25,7 @@
     "priority": "0",
     "power": "100",
     "level": "1",
-    "maxLevel": "1",
+    "maxLevel": "3",
     "open": true,
     "storageBonus": {
       "Wood": "50"
@@ -54,7 +54,7 @@
     "priority": "0",
     "power": "100",
     "level": "1",
-    "maxLevel": "1",
+    "maxLevel": "3",
     "open": true,
     "storageBonus": {
       "Food": "400"
@@ -84,7 +84,7 @@
     "priority": "0",
     "power": "100",
     "level": "1",
-    "maxLevel": "1",
+    "maxLevel": "3",
     "open": true,
     "storageBonus": {
       "Wood": "200",
@@ -122,7 +122,7 @@
     "priority": "0",
     "power": "100",
     "level": "1",
-    "maxLevel": "1",
+    "maxLevel": "3",
     "open": true,
     "storageBonus": {
       "Water": "300"
@@ -151,7 +151,7 @@
     "priority": "0",
     "power": "100",
     "level": "1",
-    "maxLevel": "1",
+    "maxLevel": "3",
     "open": true,
     "storageBonus": {
       "Water": "10",
@@ -185,7 +185,7 @@
     "priority": "0",
     "power": "100",
     "level": "1",
-    "maxLevel": "1",
+    "maxLevel": "3",
     "open": true,
     "storageBonus": {
       "Stone": "100"
@@ -219,7 +219,7 @@
     "priority": "0",
     "power": "100",
     "level": "1",
-    "maxLevel": "1",
+    "maxLevel": "3",
     "open": true,
     "storageBonus": {
       "IronOre": "50"
@@ -253,7 +253,7 @@
     "priority": "0",
     "power": "100",
     "level": "1",
-    "maxLevel": "1",
+    "maxLevel": "3",
     "open": true,
     "storageBonus": {
       "Charcoal": "50"
@@ -288,7 +288,7 @@
     "priority": "0",
     "power": "100",
     "level": "1",
-    "maxLevel": "1",
+    "maxLevel": "3",
     "open": true,
     "storageBonus": {
       "Iron": "50"
@@ -321,7 +321,7 @@
     "priority": "0",
     "power": "100",
     "level": "1",
-    "maxLevel": "1",
+    "maxLevel": "3",
     "open": true,
     "storageBonus": {
       "Food": "50"
@@ -350,7 +350,7 @@
     "priority": "1",
     "power": "100",
     "level": "1",
-    "maxLevel": "1",
+    "maxLevel": "3",
     "open": true,
     "storageBonus": {
       "Food": "1000",

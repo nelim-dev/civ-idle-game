@@ -15,6 +15,21 @@ export interface BalanceHistoryEntry {
 }
 
 /**
+ * Вклад одного здания в баланс ресурса для раскрытия таблицы (docs/ui.md
+ * §6.1.1). Числа — форматированные строки, как и остальной снимок для UI.
+ */
+export interface BuildingResourceBreakdown {
+    buildingId: string;
+    name: string;
+    /** Производит ресурс за ход. */
+    produces: string;
+    /** Потребляет ресурс за ход. */
+    consumes: string;
+    /** Полная стоимость поддержания за ход. */
+    maintenanceCost: string;
+}
+
+/**
  * Политика питания масштабирует все материальные ресурсы группы населения
  * (docs/game-design_v1.md §8.2).
  */
@@ -69,6 +84,11 @@ export interface EconomySnapshot {
     resources: Record<string, ResourceData>;
     balanceHistory: Record<string, BalanceHistoryEntry[]>;
     balanceHistoryLength: number;
+    /**
+     * Разбивка баланса по зданиям: какой вклад вносит здание в доход, расход
+     * и поддержание каждого ресурса (docs/ui.md §6.1.1).
+     */
+    resourceBreakdown?: Record<string, BuildingResourceBreakdown[]>;
     /**
      * Снимок зданий для UI. Формат строк — как у serializeForStore,
      * поэтому store не работает с Decimal напрямую.

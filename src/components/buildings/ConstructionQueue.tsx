@@ -5,6 +5,8 @@ import { useGameStore } from "@/store/gameStore";
 
 /** Лимит отображения очереди; сама очередь в логике не ограничена. */
 const MAX_VISIBLE_PROJECTS = 8;
+/** Приоритет проекта: 1 — самый высокий, 0 — самый низкий (§7.1). */
+const PRIORITY_OPTIONS = Array.from({ length: 31 }, (_, index) => index);
 
 /**
  * Очередь строительства: проекты, прогресс, требуемый BuildPower,
@@ -42,7 +44,31 @@ export function ConstructionQueue() {
                                     Прогресс: {project.progress} /{" "}
                                     {project.requiredPower}
                                 </span>
-                                <span>Приоритет: {project.priority}</span>
+                                <label className="flex items-center gap-1">
+                                    <span>Приоритет</span>
+                                    <select
+                                        aria-label="Приоритет проекта"
+                                        value={project.priority}
+                                        className="w-16 rounded border border-border bg-background px-1"
+                                        onChange={(event) =>
+                                            getGameManager().send(
+                                                "construction:priority",
+                                                {
+                                                    buildingId,
+                                                    priority: Number(
+                                                        event.target.value
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    >
+                                        {PRIORITY_OPTIONS.map((option) => (
+                                            <option key={option} value={option}>
+                                                {option}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </label>
                                 <span>
                                     Осталось ходов:{" "}
                                     {project.expectedTurns ?? "—"}

@@ -230,6 +230,8 @@ flowchart LR
 - Единственный источник данных для UI — `useGameStore` (селекторы Zustand).
   Компоненты не читают логику напрямую и не вычисляют экономику.
 - Store наполняется только через bridge; компоненты не вызывают `setState`.
+- После обработки команды UI `EconomySystem` испускает `economy:changed`;
+  bridge подписан на него и синхронизирует store, не дожидаясь `tick`.
 - Отображаемые числа — форматированные строки из `serializeForStore`
   (формат `serializeForSave` в UI не используется).
 - Локальное UI-состояние (открытая вкладка, раскрытые секции, черновик ввода)
@@ -246,6 +248,12 @@ flowchart LR
 - Доступность постройки приходит из снимка логики (`canBuild`,
   `missingMaterials`, `requiredBuildPower`). UI не пересчитывает ресурсы и не
   считает `BuildPower` складским запасом.
+- Улучшение — команда `building:upgrade`; доступность, стоимость и причина
+  отказа приходят из снимка (`canUpgrade`, `upgradeCost`, `upgradeReason`).
+  UI не пересчитывает стоимость.
+- Снимок здания содержит суммарные `currentProduces`, `currentConsumes`,
+  `totalStorageBonus`, `totalHousingCapacity`; `EconomySnapshot` содержит
+  `resourceBreakdown` по зданиям. Оба формата — форматированные строки.
 - Локальная UI-валидация ограничена форматом ввода и подтверждениями; она не
   заменяет проверки в логике.
 
